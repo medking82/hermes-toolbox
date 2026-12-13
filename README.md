@@ -1,17 +1,64 @@
 # Hermes Toolbox · 2.0.0-beta.1
 
-Hermes Toolbox is a community plugin for Hermes Desktop 1.0.3 or later. Get a suggested follow-up below the composer or ask a second model to check a claim against observations you choose. Both are optional. Local default profile only. No separate Neo install. Do not run legacy predictors alongside it.
+![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
-For isolated testing, unpack the `hermes-toolbox` directory under a fresh profile's `plugins/`, enable `hermes-toolbox` in Hermes, then enable its Desktop component in Manage plugins. Open a local conversation, then Settings → Plugins → Hermes Toolbox. All modules start off. Switch off the Desktop component and disable the plugin before removing the directory with `hermes plugins remove hermes-toolbox`. Disabling the UI alone does not disable backend hooks.
+One community plugin for **Hermes Desktop 1.0.3 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. This beta supports the local default profile only.
 
-- Neo: local rules identify failure, verification, comparison or review prompts. The suggestion is below the composer. Click to insert into an empty draft; it never sends. Preview is a fixed example, not a model response.
-- Optional AI: after a completed reply, a filtered excerpt of up to 512, 1024 or 2048 characters can be sent to the configured `toolbox_neo` auxiliary model. Filters are not guaranteed to remove sensitive data. Leave AI off for sensitive chats. Requests can cost money and are not guaranteed to use the main subscription. Suggestions are held in memory for at most five minutes for same-turn reuse. Closing a switch cannot recall an already dispatched request.
-- Advisor: click to send the question and observations you entered to `toolbox_advisor`. No automatic MoA or full transcript. Both auxiliary tasks follow Hermes permissions and provider configuration. No credentials are handled by the plugin.
-- Delegation guidance adds a short instruction; it does not enable tools or select a worker model.
-- Diagnostics time input events until the next animation callback only in the plugin test box. No text is recorded. Closing the panel discards samples.
+## Get started
 
-## Data and permissions
+1. Download the source and unpack it as `~/.hermes/plugins/hermes-toolbox/` with `plugin.yaml` directly inside. For evaluation, use a clean local environment. Do not run a legacy predictor alongside it.
+2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
+3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
-The pre- and post-call hooks receive Hermes turn data. Neo reads the completed assistant reply and checks whether the focused draft is empty via the composer SDK. It never forwards the draft. A one-shot cleanup timer expires the in-memory turn after five minutes. Module preferences are stored via plugin state under hashed session keys; language is a Desktop preference. The UI uses English, Simplified or Traditional Chinese, Japanese or Korean.
+## Try a follow-up
 
-Only the optional model features use the network through Hermes. The configured provider may be external and charge for requests. No direct HTTP requests, telemetry, shell commands, external files, credential access, persistent workers, self-updates, core patches or private DOM access. This beta does not replace an existing compression engine or model router.
+![Think Ahead with Neo. Click a suggestion to fill your draft.](docs/02-neo.jpg)
+
+After a reply, local rules look for a failure, an unverified claim, a choice or a completed task. Click the suggestion below the composer to fill an empty draft. Edit it before sending or dismiss it with ×. Toolbox never sends the message for you.
+
+**Desktop screenshot:** The preview uses a fixed example, not a live AI response.
+
+![English preview below the composer: How can I reproduce the failure?](docs/strip.png)
+
+## Check a claim
+
+![A Second Opinion. Ask a question. Share the evidence.](docs/03-advisor.jpg)
+
+Enable **Independent advisor** and enter a neutral question and observations. For example:
+
+> **Question:** What would distinguish a cache issue from a missing file?
+>
+> **Observations:** A fresh profile loads the page. An existing profile receives a 404 for an older script name.
+
+Click **Ask advisor** to send those two fields to the `toolbox_advisor` auxiliary model. It does not receive the full transcript. Avoid sensitive information. This is a manual consultation, not automatic multi-agent review.
+
+## Choose features independently
+
+![Your Tools, Your Choice. Turn on only what you need.](docs/04-choice.jpg)
+
+- **Delegation guidance** adds a short instruction to the current turn. It does not enable tools or select a worker model.
+- **Input diagnostics** measures the time from an input event to the next animation callback in the plugin's own test field, not the chat composer. No text is recorded. Closing the panel discards samples.
+
+**Desktop screenshot:** Neo and the advisor are on, while AI suggestions are off.
+
+![English settings with independent controls](docs/toolbox.png)
+
+## What stays local?
+
+![Local by Default. AI suggestions are opt-in.](docs/05-local.jpg)
+
+The pre- and post-call hooks receive turn data. Neo reads the completed assistant reply and checks whether the focused draft is empty through the composer SDK. It never forwards the draft.
+
+**Optional AI suggestions** automatically send a filtered excerpt of up to 512, 1024 or 2048 characters from a completed reply to `toolbox_neo`. Filtering cannot guarantee removal of sensitive data. Leave AI off for sensitive chats. A one-shot timer expires in-memory turn data after five minutes. Same-turn suggestion reuse is optional.
+
+Both model features use Hermes auxiliary routing. The configured provider may be external, may charge for requests and need not use the main subscription. Turning a switch off cannot recall an already dispatched request. Toolbox makes no direct HTTP calls and has no telemetry, external file reads, shell commands, credential access, persistent services, self-updater, core patches or private DOM adapter. It does not replace your compression engine or model router.
+
+## Language and preferences
+
+![Speak Your Language. Five interface languages.](docs/06-languages.jpg)
+
+Follow the system language or choose English, Simplified Chinese, Traditional Chinese, Japanese or Korean. Language is a Desktop preference. Conversation preferences use hashed session keys in plugin state.
+
+To uninstall, switch off the Desktop component, run `hermes plugins disable hermes-toolbox`, then `hermes plugins remove hermes-toolbox`. Turning off the UI alone does not disable backend hooks.
+
+*The blue toolbox illustrations are AI-generated concept art. The two Desktop screenshots show the actual plugin in an isolated test environment.*
