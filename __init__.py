@@ -1,6 +1,7 @@
 """Hermes Toolbox. One registration, no host-private imports or credential access."""
 import hashlib
 import re
+import secrets
 import threading
 import time
 
@@ -39,6 +40,7 @@ class Toolbox:
         self.lock = threading.RLock()
         self.turns = {}
         self.pending = {}
+        self.drafts = {}
         self.dispatch = [threading.RLock() for _ in range(128)]
 
     def gate(self, sid):
@@ -80,10 +82,41 @@ class Toolbox:
                 _, cfg = self.read(sid)
             return dict(available=True,**cfg)
 
+    def draft(self, params, **_):
+        # Never accept prompt text, provider settings or automatic AI consent.
+        values = params.get('settings')
+        if (set(params) != {'settings'} or not isinstance(values, dict) or not values or
+                any(k not in ('neo','advisor','delegate') or type(v) is not bool for k,v in values.items())):
+            return DENIED
+        with self.lock:
+            now = time.monotonic()
+            self.drafts = {k:v for k,v in self.drafts.items() if v[0] > now}
+            if len(self.drafts) >= 64:
+                return DENIED
+            ticket = secrets.token_hex(24)
+            self.drafts[ticket] = (now + 120, dict(values))
+            return {'ticket':ticket}
+
+    def adopt(self, sid, history, first):
+        if not history or not self.drafts or history[-1].get('role') != 'user':
+            return
+        text = history[-1].get('content')
+        if isinstance(text,list):
+            text = '\n'.join(p['text'] for p in text if isinstance(p,dict) and isinstance(p.get('text'),str))
+        tickets = isinstance(text,str) and re.findall(r'\n\n\[toolbox:([a-f0-9]{48})\]',text)
+        if not tickets:
+            return
+        item = self.drafts.pop(tickets[-1],None)
+        if first is True and item and item[0] > time.monotonic():
+            key,cfg = self.read(sid)
+            if not self.ctx.state.get(key,{}):
+                self.ctx.state.set(key,{**cfg,**item[1]})
+
     def start(self, *, session_id='', turn_id=None, **_):
         if not session_id or not turn_id:
             return ''
         with self.lock:
+            self.adopt(session_id, _.get('conversation_history'), _.get('is_first_turn'))
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
             _, cfg = self.read(session_id)
@@ -209,6 +242,7 @@ def register(ctx):
     for key,label in [('toolbox_neo','Neo'),('toolbox_advisor','Advisor')]:
         ctx.register_auxiliary_task(key,display_name='Toolbox · '+label,description='Optional '+label+' model for Hermes Toolbox')
     ctx.register_rpc('settings',box.settings)
+    ctx.register_rpc('draft',box.draft)
     ctx.register_rpc('predict',box.predict)
     ctx.register_rpc('advise',box.advise)
     ctx.register_hook('pre_llm_call',box.start)

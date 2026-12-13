@@ -1,4 +1,4 @@
-# Hermes Toolbox · 2.0.0-beta.1
+# Hermes Toolbox · 2.0.0-beta.2 candidate
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
@@ -9,6 +9,16 @@ One community plugin for **Hermes Desktop 1.0.3 or later**. Get a follow-up sugg
 1. Download the source and unpack it as `~/.hermes/plugins/hermes-toolbox/` with `plugin.yaml` directly inside. For evaluation, use a clean local environment. Do not run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
+
+## Set up the first turn
+
+![Desktop screenshot: Collaboration controls before the first message](docs/first.png)
+
+Open **Collaboration** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. The advisor does not run automatically. Guidance does not route models or enable new tools. AI suggestions require a separate opt-in after the chat exists.
+
+When you send, the plugin places a random, single-use identifier in the model-facing copy of the message. The main model may see this identifier. It contains no settings or credentials. The local plugin keeps the selected switches in memory for up to two minutes and consumes the identifier on the first turn. A fresh chat starts with all switches off.
+
+This candidate does not implement account-bound subscription advisors, worker model selection, compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
 
 ## Try a follow-up
 
@@ -61,4 +71,4 @@ Follow the system language or choose English, Simplified Chinese, Traditional Ch
 
 To uninstall, switch off the Desktop component, run `hermes plugins disable hermes-toolbox`, then `hermes plugins remove hermes-toolbox`. Turning off the UI alone does not disable backend hooks.
 
-*The blue toolbox illustrations are AI-generated concept art. The two Desktop screenshots show the actual plugin in an isolated test environment.*
+*The blue toolbox illustrations are AI-generated concept art. The Desktop screenshots show the actual plugin in an isolated test environment.*

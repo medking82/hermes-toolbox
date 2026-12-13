@@ -1,10 +1,13 @@
-import { host, COMPOSER_AREAS, ToggleRow, useValue, useI18n } from '@hermes/plugin-sdk'
+import { host, COMPOSER_AREAS, ToggleRow, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  team:['Collaboration','协作','協作','共同作業','협업'],
+  first:['Applies on first send. AI suggestions stay off.','首条消息发送时生效。AI 预测保持关闭。','首則訊息送出時生效。AI 預測保持關閉。','初回送信時に適用。AI 提案はオフのままです。','첫 전송 시 적용됩니다. AI 제안은 꺼져 있습니다.'],
+  manual:['Ask manually in Toolbox settings. Charges may apply.','在工具箱设置中手动咨询，可能计费。','在工具箱設定中手動諮詢，可能計費。','設定から手動で相談します。課金の可能性があります。','설정에서 직접 요청합니다. 비용이 발생할 수 있습니다.'],
   typing:['Input diagnostics','输入性能诊断','輸入效能診斷','入力診断','입력 진단'],
   test:['Local typing test','本地输入测试','本機輸入測試','ローカル入力テスト','로컬 입력 테스트'],
   frame:['Input to next frame','输入到下一帧','輸入到下一幀','次のフレームまで','다음 프레임까지'],
@@ -46,7 +49,7 @@ const control={background:'var(--ui-bg-primary)',color:'inherit',border:'1px sol
 const call=(sid,method,params={})=>host.request(`plugin.${id}.${method}`,{session_id:sid,...params},20000)
 const current=sid=>host.state.focusedSessionId.get()===sid && host.state.connectionId.get()==='local' && host.state.profile.get()==='default' && host.state.focusedSessionProfile.get()==='default'
 
-export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.1',register(ctx){
+export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.2',register(ctx){
   const listeners=new Set()
   let state={},language=ctx.storage.get('language','auto'),seq=0,disposed=false
   function update(patch){state={...state,...patch};for(const fn of listeners)fn(state)}
@@ -76,6 +79,52 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.1',register(ctx){
       const cfg=await call(sid,'settings',{name,value})
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
+  }
+  let draft,adopting=false,draftEpoch=0
+  // A browser history entry can change even if both drafts have null IDs.
+  // Observe only its opaque key, never URLs, history state or host markup.
+  const entries=window.navigation
+  function scope(){
+    const s=host.state,owner=s.focusedSessionOwner.get()
+    if(s.focusedSessionId.get() || s.focusedStoredSessionId.get() || s.connectionId.get()!=='local' ||
+       s.profile.get()!=='default' || s.gateway.get()!=='open' ||
+       (owner && (owner.connectionId!=='local'||owner.profile!=='default')))return null
+    return JSON.stringify([s.cwd.get(),draftEpoch,entries?.currentEntry?.key])
+  }
+  async function prepare(input){
+    const d=draft
+    if(!d || !d.values || d.key!==scope())return input
+    const original=input.userText??input.text,settings=d.values
+    try{
+      if(!input.text.startsWith(original))throw Error()
+      const {ticket}=await host.request(`plugin.${id}.draft`,{settings},4000)
+      if(disposed||d!==draft||settings!==d.values||d.key!==scope()||!/^[a-f0-9]{48}$/.test(ticket))throw Error()
+      adopting=true
+      return {...input,userText:original,text:input.text+'\n\n[toolbox:'+ticket+']'}
+    }catch{host.notify({kind:'error',message:d.error});return null}
+  }
+  function Team(){
+    const [box,t]=useBox(),sid=useValue(host.state.focusedSessionId)
+    useValue(host.state.focusedStoredSessionId);useValue(host.state.model);useValue(host.state.cwd)
+    const key=scope()
+    useEffect(()=>{
+      if(!key)return
+      if(draft?.key!==key)draft={key,views:0}
+      const d=draft;d.views++
+      return ()=>{if(!--d.views && draft===d)draft=undefined}
+    },[key])
+    if(sid ? (!current(sid)||box.sid!==sid||!box.cfg) : !key)return null
+    const cfg=sid?box.cfg:draft?.key===key?draft.values:null
+    function change(name,value){
+      if(sid)return save(name,value)
+      if(!draft||draft.key!==key||scope()!==key)return
+      draft.values={...draft.values,[name]:value};draft.error=t('error');update({})
+    }
+    const row=(name,desc)=>h(ToggleRow,{wide:true,label:t(name),description:desc?t(desc):undefined,
+      checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
+    return h(Popover,{modal:true},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'))),
+      h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(365px,85vw)',padding:14,maxHeight:'70vh',overflowY:'auto'}},
+        !sid&&h('small',{style:muted},t('first')),row('neo'),row('advisor','manual'),row('delegate','guide')))
   }
   function Advisor({sid,t}){
     const [q,setQ]=useState(''),[facts,setFacts]=useState(''),[answer,setAnswer]=useState(''),[working,setWorking]=useState(false)
@@ -146,10 +195,15 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.1',register(ctx){
       h('button',{'aria-label':t('dismiss'),onClick:()=>update({proposal:null}),style:{padding:'2px 8px'}},'×'))
   }
   let timer,epoch=0
-  function turn(busy){
+  async function turn(busy){
     const generation=++epoch
     clearTimeout(timer)
     if(busy){update({proposal:null,notice:null});return}
+    if(adopting && state.sid){
+      adopting=false
+      if(!state.saving)await refresh()
+      if(generation!==epoch||disposed)return
+    }
     const {sid,cfg}=state,ticket=seq
     if(!sid || !cfg?.neo || !current(sid))return
     timer=setTimeout(async()=>{
@@ -164,9 +218,17 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.1',register(ctx){
     },350)
   }
   ctx.registerSettingsPage({id:'settings',title:'Hermes Toolbox',render:Panel})
+  ctx.register({id:'team',area:COMPOSER_AREAS.actions,render:Team})
+  ctx.register({id:'first',area:COMPOSER_AREAS.middleware,data:{handler:prepare}})
   ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:Strip})
+  // New chat clears the selection before resolving the model. Resolution itself
+  // must not discard the user's choices made while the model was loading.
+  const navigated=()=>update({})
+  entries?.addEventListener('currententrychange',navigated)
   const off=[host.state.focusedSessionId,host.state.gateway,host.state.connectionId,host.state.profile,host.state.focusedSessionProfile].map(a=>a.listen(refresh))
+  off.push(host.state.model.listen(model=>{if(!model){draftEpoch++;update({})}}))
   off.push(host.state.busy.listen(turn))
+  off.push(()=>entries?.removeEventListener('currententrychange',navigated))
   ctx.onDispose(()=>{disposed=true;seq++;clearTimeout(timer);off.forEach(f=>f());listeners.clear();state={}})
   refresh()
 }}

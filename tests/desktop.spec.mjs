@@ -1,0 +1,160 @@
+// Single-package Electron smoke test: isolated HOME, offline model, no other user plugins.
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { strict as assert } from 'node:assert'
+const desktop = process.env.DESKTOP_ROOT
+const from = file => import(pathToFileURL(path.join(desktop, file)).href)
+const { test, expect } = await from('e2e/test.ts')
+const { stopSandboxGatewayDaemons } = await from('e2e/run-tmp-reaper.ts')
+const { seedUiPreferences, DISCOVERY_SPLASHES_SEEN } = await from('e2e/ui-preferences-seed.ts')
+import { createRequire } from 'node:module'
+import os from 'node:os'
+const local = createRequire(path.join(desktop, 'package.json'))
+const { _electron } = local('@playwright/test')
+const source = import.meta.dirname
+const proof=process.env.TEAM_PROOF
+for(const fresh of [true,false]) test(fresh?'First send and draft isolation':'Toolbox: one installation, independent settings and SDK suggestion', async()=>{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'hermes-e2e-team-'))
+  const base = path.join(root,'.hermes')
+  fs.mkdirSync(base)
+  seedUiPreferences(base, DISCOVERY_SPLASHES_SEEN)
+  const errors = []
+  let app
+  try {
+    fs.writeFileSync(path.join(base, 'config.yaml'), `
+model: {provider: custom, default: offline-test, base_url: 'http://127.0.0.1:1/v1'}
+onboarding: {run: false}
+stt: {enabled: false}
+auxiliary: {title_generation: {enabled: false}}
+plugins:
+  enabled: [hermes-toolbox]
+`)
+    fs.cpSync(process.env.TOOLBOX_SOURCE || path.resolve(source,'..'),path.join(base,'plugins/hermes-toolbox'),{recursive:true})
+    const env = {HOME:root, HERMES_HOME:base, HERMES_DESKTOP_USER_DATA_DIR:path.join(root,'data'),
+      OPENAI_API_KEY:crypto.randomUUID(),
+      HERMES_DESKTOP_PYTHON:process.env.HERMES_DESKTOP_PYTHON, HERMES_DESKTOP_IGNORE_EXISTING:'1', HERMES_DESKTOP_ISOLATED_BACKEND:'1',
+      HERMES_DESKTOP_HERMES_ROOT:path.resolve(desktop,'../..'), HERMES_DESKTOP_APP_NAME:`HermesE2E-${Date.now()}`,
+      HERMES_DESKTOP_SKIP_QUIT_CONFIRM:'1', HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION:'1'}
+    for (const k of ['DISPLAY','XAUTHORITY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','TMPDIR','PATH','LANG','USER','SHELL']) {
+      if (process.env[k]) env[k] = process.env[k]
+    }
+    app = await _electron.launch({executablePath:local('electron'),cwd:desktop,env,
+      args:[desktop,'--disable-gpu','--no-sandbox','--ozone-platform=headless']})
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(7500)
+    page.on('pageerror', e => errors.push(e.message.slice(0,160)))
+    page.on('console', m => { if (m.type() === 'error' && /hermes-toolbox|toolbox/.test(m.text())) errors.push(m.text().slice(0,160)) })
+    const ready = async () => page.waitForFunction(() => {
+      const h = globalThis.__HERMES_PLUGIN_SDK__?.host
+      return !!h?.getGateway() && h.state.gateway.get() === 'open'
+    },null,{timeout:24000})
+    const open = async (model, provider, restore) => {
+      await ready()
+      return page.evaluate(async ({model, provider, restore}) => {
+        const {host} = globalThis.__HERMES_PLUGIN_SDK__
+        const created = restore || await host.request('session.create',{source:'desktop',model,provider,cols:110})
+        const sid = created.session_id
+        const before = await host.request('plugin.hermes-toolbox.settings',{session_id:sid})
+        await host.openSession(created.stored_session_id || sid,{awaitHydration:true,route:{connectionId:'local',profile:'default'}})
+        return {session_id:sid,stored_session_id:created.stored_session_id,before}
+      },{model,provider,restore})
+    }
+    try {
+      await ready()
+      await page.evaluate(()=>localStorage.setItem('hermes.desktop.pluginDecisions.v2',JSON.stringify({'hermes-toolbox':true})))
+      await page.reload();await ready()
+      if(fresh){
+      const newChat=async()=>{
+        await page.evaluate(()=>globalThis.__HERMES_PLUGIN_SDK__.host.newChat('default'))
+        await page.waitForFunction(()=>{const s=globalThis.__HERMES_PLUGIN_SDK__.host.state;return !s.focusedSessionId.get()&&!s.focusedStoredSessionId.get()})
+      }
+      await newChat()
+      const team=page.getByRole('button',{name:/Collaboration|协作|協作|共同作業|협업/}).first()
+      await team.click()
+      const popup=page.locator('[data-toolbox-controls]')
+      const neoSwitch=popup.getByRole('switch',{name:/Neo/})
+      await neoSwitch.click();await expect(neoSwitch).toBeChecked()
+      await page.keyboard.press('Escape');await newChat();await team.click()
+      await expect(neoSwitch).not.toBeChecked();await neoSwitch.click();await expect(neoSwitch).toBeChecked()
+      await popup.getByRole('switch').last().click()
+      await expect(popup.getByRole('switch').last()).toBeChecked()
+      if(proof) await page.screenshot({path:path.join(proof,'first.png')})
+      await page.keyboard.press('Escape')
+      expect(await page.evaluate(()=>globalThis.__HERMES_PLUGIN_SDK__.host.composer.insertText(null,'Offline test'))).toBe(true)
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(()=>!!globalThis.__HERMES_PLUGIN_SDK__.host.state.focusedSessionId.get(),null,{timeout:15000})
+      await expect.poll(()=>page.evaluate(()=>{const {host}=globalThis.__HERMES_PLUGIN_SDK__;return host.request('plugin.hermes-toolbox.settings',{session_id:host.state.focusedSessionId.get()})}),{timeout:16000}).toMatchObject({neo:true,delegate:true,advisor:false,ai:false})
+      await expect(page.locator('body')).not.toContainText('[toolbox:')
+      console.log('PASS new draft, reset, first-turn adoption')
+      expect(errors).toEqual([]);return
+      }
+      const first=await open('offline-test','custom')
+      expect(first.before).toMatchObject({neo:false,advisor:false,delegate:false,ai:false})
+      const settings=async()=>{
+        await page.evaluate(()=>{const sdk=globalThis.__HERMES_PLUGIN_SDK__;sdk.host.navigate(sdk.pluginSettingsHref('hermes-toolbox','settings'))})
+        await page.getByRole('combobox',{name:'Language'}).selectOption('zh')
+      }
+      await settings()
+      const toggle=name=>page.getByRole('switch',{name,exact:true})
+      await toggle('输入性能诊断').click()
+      const probe=page.getByRole('textbox',{name:'本地输入测试'})
+      await probe.fill('输入测试')
+      await expect(page.getByText(/输入到下一帧 · 1/)).toBeVisible()
+      await toggle('输入性能诊断').click()
+      await expect(probe).toHaveCount(0)
+      await toggle('Neo · 下一句建议').click()
+      await expect(toggle('AI 预测')).not.toBeChecked()
+      await toggle('独立顾问').click()
+      await expect(page.getByRole('button',{name:'咨询顾问'})).toBeDisabled()
+      await expect(toggle('委派指引')).not.toBeChecked()
+      for (const locale of ['en','zh-hant','ja','ko','zh']) {
+        await page.getByRole('combobox',{name:'Language'}).selectOption(locale)
+        await expect(page.getByRole('switch',{name:/Neo/})).toBeChecked()
+      }
+      await page.getByRole('combobox',{name:'Language'}).selectOption('en')
+      await expect(toggle('Neo · Next prompt')).toBeChecked()
+      const initialSize=await page.evaluate(()=>({width:innerWidth,height:innerHeight}))
+      await page.setViewportSize({width:760,height:1200})
+      await page.getByRole('combobox',{name:'Language'}).scrollIntoViewIfNeeded()
+      if(proof)await page.screenshot({path:path.join(proof,'toolbox.png')})
+      await page.getByRole('button',{name:'Preview a local suggestion'}).click()
+      await page.evaluate(()=>history.back())
+      await page.setViewportSize({width:740,height:470})
+      const suggestion=page.getByRole('button',{name:'How can I reproduce the failure?'})
+      await expect(suggestion).toBeVisible()
+      if(proof)await page.screenshot({path:path.join(proof,'strip.png')})
+      await suggestion.click()
+      const draft=()=>page.evaluate(()=>globalThis.__HERMES_PLUGIN_SDK__.host.composer.getDraft())
+      await expect.poll(draft).toBe('How can I reproduce the failure?')
+      await page.setViewportSize(initialSize)
+      await settings()
+      await page.getByRole('button',{name:'预览本地建议'}).click()
+      const zh=page.getByRole('button',{name:'怎样复现这个问题？'})
+      await page.evaluate(()=>history.back());await zh.click()
+      await expect(zh).toHaveCount(0)
+      expect(await draft()).toBe('How can I reproduce the failure?')
+      const second=await open('offline-test','custom')
+      expect(second.before).toMatchObject({neo:false,advisor:false,delegate:false,ai:false})
+      const again=await open(null,null,first)
+      await page.waitForFunction(sid=>globalThis.__HERMES_PLUGIN_SDK__.host.state.focusedSessionId.get()===sid,first.session_id,{timeout:12000})
+      expect(again.before).toMatchObject({neo:true,advisor:true,delegate:false,ai:false})
+      await settings()
+      await toggle('Neo · 下一句建议').click()
+      await expect(toggle('AI 预测')).toHaveCount(0)
+      await expect(toggle('独立顾问')).toBeChecked()
+      console.log('PASS one package, five languages, isolated switches, preview, empty-only insert and session change')
+      await page.getByRole('combobox',{name:'Language'}).selectOption('en')
+      await page.evaluate(()=>history.back())
+      expect(errors).toEqual([])
+    } catch(e) {
+      if (proof) await page.screenshot({path:path.join(proof,'team-failure.png')}).catch(()=>{})
+      console.log('isolated Desktop',errors,(await page.locator('body').innerText()).slice(-320),await page.evaluate(()=>{const h=globalThis.__HERMES_PLUGIN_SDK__?.host;return h && [h.state.gateway.get(), h.state.model.get(),!!h.state.focusedSessionId.get(),h.state.focusedSessionOwner.get()]}))
+      throw e
+    }
+  } finally {
+    if (app) await app.close().catch(()=>{})
+    stopSandboxGatewayDaemons(root,base)
+    fs.rmSync(root,{recursive:true,force:true})
+  }
+})
