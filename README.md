@@ -1,4 +1,6 @@
-# Hermes Toolbox · 2.4.0
+# Hermes Toolbox · 3.0.0-dev.1
+
+Development branch, not a Marketplace release. The latest published package is still 2.4.0.
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
@@ -16,19 +18,33 @@ One community plugin for **Hermes Desktop 1.0.4 or later**. All features start o
 
 Open **Collaboration** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. Guidance does not route models or enable new tools. AI suggestions and automatic consultations each require separate consent after the chat exists.
 
-**Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Toolbox does not itself dispatch a worker, change a route or enable tools.
+**Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Risk guidance itself does not dispatch a worker, change a route or enable tools.
 
 Auto also recognizes refactoring, porting and state-machine work. For example, “refactor these two modules” can trigger a reminder, while “write a poem” does not. Explicit requests to work locally take priority. Keyword detection is not a permission boundary.
 
 On a guided turn, Settings shows the latest observed `delegate_task` spawn, model names if reported and tool elapsed time. Background dispatch is not completion: the time shown is for the call, not the background job. The plugin does not follow background workers or infer that their work was adopted.
 
-**Optional dependencies.** Toolbox inspects native tool arguments and results locally. For a full synchronous batch with successful, non-truncated summaries, it adds a random `toolbox_receipt` to the model-facing result. To declare a dependency, start the next task’s context with `[toolbox-after:ID]` using that receipt. The pre-tool hook rejects invalid or stale declarations. Unmarked tasks are unaffected. No receipt proves correctness: inspect the underlying evidence before relying on it. This is a workflow check, not a sandbox. If hooks are unavailable or another plugin replaces the result first, keep dependent work local.
+**Optional dependencies.** Toolbox inspects native tool arguments and results locally. For a full synchronous batch with successful, non-truncated summaries, it adds a random `toolbox_receipt` to the model-facing result. To declare a dependency, start the next task’s context with `[toolbox-after:ID]` using that receipt, followed by the evidence you checked locally. The pre-tool hook rejects invalid or stale declarations. Unmarked tasks are unaffected. No receipt proves correctness: inspect the underlying evidence before relying on it. This is a workflow check, not a sandbox. If hooks are unavailable or another plugin replaces the result first, keep dependent work local.
 
 The plugin keeps status, model names, elapsed time, call identifiers and up to 16 receipts for the current guided turn in memory. It does not retain task text or summaries in this record. Changing either guidance switch clears the record. Hermes itself may retain tool messages and receipt IDs in normal session history.
 
 When you send with draft settings, the main model may see a random, single-use identifier. The plugin stores only its hash, creation time and selected switches in `handoff.sqlite3` in the profile's plugin data directory. The identifier expires after two minutes. The plugin deletes the record on use and clears expired records at the next handoff; unused records may remain on disk until then. A fresh chat starts with all switches off. The handoff cannot enable AI predictions or recent dialogue sharing.
 
-This plugin does not implement account-bound subscription advisors, worker model selection, compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
+## Development controls
+
+All of the following are off by default. Select a local chat before using Settings → Plugins → Hermes Toolbox.
+
+- **Adaptive worker limit** restricts `delegate_task` starts and continuations. The initial ceiling is zero for simple tasks, two for a recognized refactor and four for high-risk keywords. A successful patch/write or two consecutive reported errors raises the ceiling to at least two, except on restricted turns. A lower fixed limit always wins. Missing adaptive turn state blocks admission. The limit is not permission to delegate.
+- **Check consecutive failures** needs both the advisor and auto-consult switches. Two consecutive failures with a structured result can trigger the same external advisor, using only a fixed category and checklist, not the tool name, arguments or output. It shares the single automatic consultation attempt per turn. A fixed suggestion may be added to the second result. Requests may cost money. **Reuse checklist choice** reuses only the last predefined check for the same session, category and preset for up to five minutes; no free text or account identifier is cached. Turn it off to clear local reuse. This does not measure provider cache hits.
+- **Check parallel write scopes** rejects an entire multi-task call unless each context declares `[writes:src/ui,tests/ui]` or `[writes:-]` for read-only work, after any dependency marker and before the verification text. Use simple relative paths. Identical and nested paths conflict. The check compares declarations within one call, not actual writes, symlinks, concurrent batches or background activity. Serialize uncertain work.
+
+### Optional native role backend
+
+Use only on a profile where you authorize role selection. In Hermes, set `delegation.backends.hermes-toolbox.research`, `.implement`, `.analyze` and `.review` (each under the same backend prefix) to exact, provider-compatible model IDs or `inherit`. Select `hermes-toolbox` as the delegation backend for a new session; switch back to `default` before removal. These model mappings are profile settings, not chat switches. An absent or invalid role mapping refuses that task. Do not combine with explicit global delegation model, provider, endpoint, request or fallback overrides.
+
+The main agent still decides whether to call `delegate_task`. Each task must specify `toolbox_role`. Hermes starts the children and manages their permissions. The backend supplies a model ID on the inherited provider with no alternate fallback list. Selecting another model can incur costs. A returned role is a task label, not evidence of which account was billed. With guidance on, synchronous complete batches record recent role labels; implementation results carry an independent verification reminder. No second worker is automatically launched by that reminder.
+
+This plugin does not implement account-bound subscription advisors, account quota checks, model compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
 
 ## Try a follow-up
 

@@ -4,11 +4,28 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.4.0'}
+const release={version:'3.0.0-dev.1'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  stageLog:['Returned roles','已返回的角色','已回傳的角色','完了した役割','반환된 역할'],
+  research:['Research','检索','檢索','調査','조사'],
+  implement:['Implementation','执行','執行','実装','구현'],
+  analyze:['Analysis','分析','分析','分析','분석'],
+  reviewRole:['Review','复核','複核','レビュー','검토'],
+  adaptive:['Adaptive worker limit','自适应委派上限','自適應委派上限','動的な委任上限','적응형 위임 한도'],
+  adaptiveHelp:['Simple: 0. Refactor, edit or two errors: 2. High risk: 4. A lower manual limit always wins. Never starts jobs.','简单任务 0，重构、修改文件或连续两次出错 2，高风险 4。手动上限更低时按手动值，不自动派发。','簡單任務 0，重構、修改檔案或連續兩次出錯 2，高風險 4。手動上限較低時採用手動值，不自動派發。','通常 0、変更・連続エラー 2、高リスク 4。手動上限を超えず、自動起動しません。','일반 0, 수정 또는 연속 오류 2, 고위험 4. 수동 한도를 넘거나 자동 실행하지 않습니다.'],
+  scopes:['Check parallel write scopes','检查并行写入范围','檢查並行寫入範圍','並列書き込み範囲の確認','병렬 쓰기 범위 확인'],
+  scopeHelp:['Block batches with missing or overlapping [writes:…] declarations. Not a sandbox.','缺少 [writes:…] 声明或路径重叠时阻止整批任务。不是文件沙箱。','缺少 [writes:…] 宣告或路徑重疊時阻止整批任務。不是檔案沙箱。','[writes:…] が未指定または重複なら拒否。サンドボックスではありません。','[writes:…] 누락이나 중복 시 일괄 차단합니다. 샌드박스는 아닙니다.'],
+  incident:['Check consecutive failures','连续错误检查','連續錯誤檢查','連続エラーの確認','연속 오류 확인'],
+  incidentHelp:['After two errors, send only a fixed failure category to the advisor. Shares the one-check limit. Charges may apply.','连续两次出错时，只向顾问发送固定的失败类别。与自动咨询共用每轮一次的上限，可能计费。','連續兩次出錯時，只向顧問傳送固定的失敗類別。與自動諮詢共用每輪一次的上限，可能計費。','2回連続で失敗した場合は固定の分類のみ送信。自動相談と合わせて1ターン1回。課金の可能性あり。','연속 두 번 실패하면 고정된 실패 유형만 전송합니다. 자동 자문 포함 턴당 한 번, 비용 발생 가능.'],
+  checkCache:['Reuse checklist choice','复用检查项','重用檢查項','チェック項目を再利用','확인 항목 재사용'],
+  cacheHelp:['Reuse the last check for this chat, preset and category for five minutes. No chat text stored.','同一对话、预设和类别下，五分钟内复用上次检查项，不缓存对话原文。','同一對話、預設和類別下，五分鐘內重用上次檢查項，不快取對話原文。','同じ会話・設定・分類なら5分間再利用。会話文は保存しません。','같은 대화와 프리셋, 유형에서 5분간 재사용합니다. 원문은 저장하지 않습니다.'],
+  errors:['Repeated errors','连续出错','連續出錯','連続エラー','연속 오류'],
+  edit:['File changed','文件已修改','檔案已修改','ファイル変更','파일 수정'],
+  restricted:['Local only','仅本地','僅本機','ローカルのみ','로컬 전용'],
+  simple:['Simple task','简单任务','簡單任務','通常のタスク','일반 작업'],
   brief:['Local handoff notes','本地交接摘要','本機交接摘要','ローカル引き継ぎ','로컬 인수인계'],
   briefInfo:['Keep filtered question and reply excerpts in memory for 5 minutes, up to four new turns. Review before copying. Not sent or used for model compression.','在内存保留开启后最多四轮问答摘录，每轮五分钟。复制前请核对，不自动发送或替换模型上下文。','在記憶體保留開啟後最多四輪問答摘錄，每輪五分鐘。複製前請核對，不自動傳送或取代模型上下文。','新しい最大4件の問答を各5分間メモリに保持。コピー前に確認してください。送信や履歴の置換はしません。','새 문답 최대 4개를 각각 5분간 메모리에 보관합니다. 복사 전 확인하세요. 전송하거나 기록을 대체하지 않습니다.'],
   showBrief:['View notes','查看摘要','查看摘要','表示','보기'],
@@ -167,7 +184,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const ticket=++seq
     update({saving:true,error:false,proposal:null,notice:null})
     try{
-      const cfg=await call(sid,'settings',name==='consult'&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
+      const cfg=await call(sid,'settings',['consult','incident'].includes(name)&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
       if(name==='neo' && cfg?.neo===false)reset(sid)
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
@@ -311,7 +328,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       setCollab(null)
       if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error','dispatched','complete'].includes(r?.delegation))setCollab({...r,sid})}).catch(()=>{})
       return ()=>{active=false}
-    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit])
+    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit,cfg?.adaptive,cfg?.incident,cfg?.checkCache])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
@@ -339,6 +356,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
               h('option',{style:menu,value:'default'},'Toolbox · Advisor'),h('option',{style:menu,value:'alternate'},'Toolbox · Advisor B'))),
           cfg.advisorRoute && h('small',{style:muted},t('routeHelp')),
           typeof cfg.consult==='boolean' && toggle('consult','consultInfo'),
+          cfg.consult && typeof cfg.incident==='boolean' && toggle('incident','incidentHelp'),
+          cfg.consult && typeof cfg.checkCache==='boolean' && toggle('checkCache','cacheHelp'),
           cfg.consult && collab?.sid===sid && collab.consultation && h('small',{role:'status',style:muted},
             [t(collab.consultation==='failed'?'error':collab.consultation),collab.advisorModel,
               collab.check && t(collab.check==='evidence'?'verification':collab.check)].filter(Boolean).join(' · ')),
@@ -348,9 +367,13 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           h('label',null,t('workerLimit'),' ',h('select',{style:menu,value:cfg.workerLimit,disabled:saving,onChange:e=>save('workerLimit',Number(e.target.value))},
             [-1,0,1,2,4,8].map(v=>h('option',{style:menu,key:v,value:v},v<0?t('unrestricted'):v)))),
           h('small',{style:muted},t('slotsHelp')),
-          cfg.workerLimit>=0&&collab?.sid===sid&&collab.workers&&h('small',null,t('reserved'),' ',collab.workers.join(' / '))),
+          typeof cfg.adaptive==='boolean' && toggle('adaptive','adaptiveHelp'),
+          typeof cfg.scopes==='boolean' && toggle('scopes','scopeHelp'),
+          cfg.adaptive&&collab?.sid===sid&&collab.trigger&&h('small',null,t(collab.trigger==='risk'?'riskGuidance':collab.trigger)),
+          (cfg.adaptive||cfg.workerLimit>=0)&&collab?.sid===sid&&collab.workers&&h('small',null,t('reserved'),' ',collab.workers.join(' / '))),
         h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
         toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
+          collab.stages?.length>0&&h('small',null,t('stageLog'),' · ',collab.stages.map(k=>t(k==='review'?'reviewRole':k)).join(' → ')),
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
           h('small',{role:'status',style:muted},[t(collab.delegation==='error'?'toolError':collab.delegation),
             collab.models?.join(', '),collab.ms!=null?collab.ms+' ms':null].filter(Boolean).join(' · '))),

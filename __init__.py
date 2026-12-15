@@ -4,14 +4,15 @@ import json
 import re
 import secrets
 import sqlite3
+from pathlib import Path
 from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
 import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True,
-                consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False)
-VERSION = '2.4.0'
+                consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False)
+VERSION = '3.0.0-dev.1'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -52,6 +53,12 @@ def payload(result):
     return data if isinstance(data,dict) else {}
 
 
+def tool_failed(tool,status,data):
+    return status in ('error','timeout') or (status in ('ok','success',None) and
+            (data.get('error') or data.get('success') is False or
+             (tool=='terminal' and type(data.get('exit_code')) is int and data['exit_code']!=0)))
+
+
 def batch(args):
     tasks=args.get('tasks')
     if isinstance(tasks,str):
@@ -60,6 +67,29 @@ def batch(args):
         except (ValueError,RecursionError):
             return None
     return tasks if isinstance(tasks,list) and tasks else None
+
+
+def disjoint(tasks):
+    # Declarations only, not a filesystem sandbox. Compare whole path segments.
+    paths=[]
+    for task in tasks:
+        text=task.get('context') if isinstance(task,dict) else None
+        if not isinstance(text,str) or text.count('[writes:')!=1:
+            return False
+        match=re.match(r'\s*(?:\[toolbox-after:[a-f0-9]{32}\]\s+)?\[writes:([^\]\n]{1,1024})\](?:\s|$)',text)
+        if not match:
+            return False
+        if match[1]=='-':
+            continue
+        for path in match[1].split(','):
+            path=unicodedata.normalize('NFKC',path).casefold()
+            if not re.fullmatch(r'[\w./-]+',path) or any(not p or p.endswith('.') for p in path.split('/')):
+                return False
+            path+='/'
+            if len(paths)>=128 or any(path.startswith(old) or old.startswith(path) for old in paths):
+                return False
+            paths.append(path)
+    return True
 
 
 def completed(data,tasks):
@@ -185,6 +215,7 @@ class Toolbox:
         self.turns = {}
         self.recent = {}
         self.briefs = {}
+        self.checks = {}
         self.pending = {}
 
         self.collab = {}
@@ -218,7 +249,7 @@ class Toolbox:
         with self.gate(sid), self.lock, (self.handoff() if writing else nullcontext()):
             key, cfg = self.read(sid)
             if writing:
-                enabling = params.get('name')=='consult' and params.get('value') is True
+                enabling = params.get('name') in ('consult','incident') and params.get('value') is True
                 if enabling and params.get('expectedRoute')!=cfg['advisorRoute']:
                     return DENIED
                 if writing != ({'name','value','expectedRoute'} if enabling else {'name','value'}):
@@ -240,7 +271,15 @@ class Toolbox:
                     return DENIED
                 if name=='advisorRoute' or (name=='advisor' and not value):
                     cfg['consult']=False
+                if name in ('incident','checkCache') and value and not cfg['consult']:
+                    return DENIED
                 cfg[name] = value
+                if not cfg['consult']:
+                    cfg.update(incident=False,checkCache=False)
+                if name in ('advisor','consult','advisorRoute','incident','checkCache'):
+                    self.checks.pop(sid,None)
+                    self.ctx.state.set('consent_'+key,secrets.token_hex(12))
+                    self.pending.pop(sid,None)
                 if not cfg['neo']:
                     cfg['ai'] = False
                 if not cfg['ai']:
@@ -249,7 +288,7 @@ class Toolbox:
                     self.briefs.pop(sid,None)
                     self.ctx.state.set('brief_'+key,secrets.token_hex(12))
                 self.ctx.state.set(key,cfg)
-                if name in ('auto','delegate'):
+                if name in ('auto','delegate','adaptive'):
                     self.collab.pop(sid,None)
                 if name in ('neo','ai','recent','budget','reuse'):
                     self.turns.pop(sid,None)
@@ -262,7 +301,7 @@ class Toolbox:
     @contextmanager
     def handoff(self):
         # The draft RPC and first pre-call hook can run in different registrations.
-        root = self.ctx.state.data_dir
+        root = Path(self.ctx.state.data_dir)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / 'handoff.sqlite3', timeout=1)) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -312,7 +351,7 @@ class Toolbox:
         with self.lock:
             self.adopt(session_id, _.get('conversation_history'), _.get('is_first_turn'))
             previous=self.collab.get(session_id)
-            if previous and previous['turn']==turn_id and previous.get('consultation'):
+            if previous and previous['turn']==turn_id and (previous.get('consultation') or 'ceiling' in previous):
                 return ''
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
@@ -345,19 +384,38 @@ class Toolbox:
                     _.get('platform')=='desktop' and not _.get('parent_session_id') and
                     not self.ctx.in_delegated_child(include_subprocesses=True)) else None
             row=self.collab[session_id]
+            if cfg['consult']:
+                row['epoch']=self.ctx.state.get('consent_'+key)
+                msg=_.get('user_message')
+                if (cfg['incident'] and not denied and isinstance(msg,str) and msg.strip() and len(msg)<=4000
+                        and not LOCAL_ONLY.search(msg) and not PRIVATE.search(msg) and not CONTINUE.fullmatch(msg)
+                        and _.get('platform')=='desktop' and not _.get('parent_session_id')
+                        and not self.ctx.in_delegated_child(include_subprocesses=True)):
+                    row.update(incidentRoute=cfg['advisorRoute'],events=set(),streak=0)
+            if cfg['adaptive']:
+                local = (denied or _.get('platform')!='desktop' or _.get('parent_session_id')
+                         or self.ctx.in_delegated_child(include_subprocesses=True))
+                text = text[:4000] if isinstance(text,str) else ''
+                ceiling = 0 if local else 4 if RISK.search(text) else 2 if COMPLEX.search(text) else 0
+                row.update(ceiling=ceiling,restricted=bool(local),failures=0,seen=set(),
+                           trigger='restricted' if local else 'risk' if ceiling else 'simple')
             if cfg['brief'] and _.get('platform')=='desktop' and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True):
                 row['briefEpoch']=self.ctx.state.get('brief_'+key)
             if topic:
                 row['consultation']='pending'
                 self.pending[session_id]=row
         advice = self.consult_once(session_id,turn_id,topic,row,cfg['advisorRoute']) if topic else ''
+        if cfg['scopes'] and not denied:
+            advice+=('For multi-task delegate_task batches, each task context must begin (after any '
+                     '[toolbox-after:ID]) with [writes:src/a,src/b] listing disjoint relative paths or '
+                     '[writes:-] for read-only work. Serialize uncertain or overlapping writes.\n')
         if guide:
             return advice + ('Only when the user permits delegation and delegate_task is available, use it for '
                     'independent work with disjoint ownership. Keep simple work local. Respect the '
                     'selected model and user limits. Assign explicit deliverables and boundaries; '
                     'independently review consequential assumptions and verify the result against the original request. '
                     'For dependent tasks, verify prior evidence locally first, then start task context with '
-                    '[toolbox-after:ID] using the current turn’s toolbox_receipt. Without a receipt keep dependent work local.')
+                    '[toolbox-after:ID] using the current turn’s toolbox_receipt, followed by local verification evidence. Without a receipt keep dependent work local.')
         return advice
 
     def consult_once(self,sid,turn,topic,row,route):
@@ -371,6 +429,14 @@ class Toolbox:
                 if not db.execute('INSERT OR IGNORE INTO consultations VALUES (?,?)',(digest,time.time())).rowcount:
                     row['consultation']='duplicate'
                     return ''
+            with self.lock:
+                key,cfg=self.read(sid)
+                cache=self.checks.get(sid)
+                if (cfg['checkCache'] and cache and cache[:3]==(row.get('epoch'),route,topic)
+                        and cache[3]>time.monotonic() and self.pending.get(sid) is row
+                        and row.get('epoch')==self.ctx.state.get('consent_'+key)):
+                    row.update(consultation='cached',check=cache[4])
+                    return 'Cached checklist (not authorization): '+CHECKS[cache[4]]+'\n'
             answer,model=self.ask(ROUTES[route],REVIEW,topic,48,sid,row)
             with self.lock:
                 if self.pending.get(sid) is not row or self.collab.get(sid) is not row or not self.read(sid)[1]['consult']:
@@ -379,6 +445,14 @@ class Toolbox:
                 if answer not in CHECKS:
                     row['consultation']='invalid'
                     return ''
+                key,cfg=self.read(sid)
+                if row.get('epoch')!=self.ctx.state.get('consent_'+key):
+                    row['consultation']='cancelled'
+                    return ''
+                if cfg['checkCache']:
+                    if len(self.checks)>=64 and sid not in self.checks:
+                        self.checks.pop(next(iter(self.checks)))
+                    self.checks[sid]=(row.get('epoch'),route,topic,time.monotonic()+300,answer)
                 row.update(consultation='received',advisorModel=model,check=answer)
                 return 'Independent advisor suggestion (not authorization): '+CHECKS[answer]+'\n'
         except Exception:
@@ -394,15 +468,22 @@ class Toolbox:
             return DENIED
         with self.lock:
             item = self.collab.get(session_id)
-            report={k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check')} if item else {'guidance':'unknown','delegation':'unobserved'}
-            if item and self.read(session_id)[1]['workerLimit']>=0:
+            report={k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check','stages')} if item else {'guidance':'unknown','delegation':'unobserved'}
+            if item and 'trigger' in item:
+                report['trigger']=item['trigger']
+            if item and ('ceiling' in item or self.read(session_id)[1]['workerLimit']>=0):
                 report['workers']=self.reserve(session_id,item['turn'],0)
             return report
 
     def reserve(self,sid,turn,count):
         digest=hashlib.sha256(json.dumps([sid,turn]).encode()).hexdigest()
         with self.handoff() as db:
-            limit=self.read(sid)[1]['workerLimit']
+            cfg=self.read(sid)[1]
+            limit=cfg['workerLimit']
+            if cfg['adaptive']:
+                item=self.collab.get(sid,{})
+                cap=item.get('ceiling',0) if item.get('turn')==turn else 0
+                limit=cap if limit<0 else min(limit,cap)
             db.execute('CREATE TABLE IF NOT EXISTS workers (digest TEXT PRIMARY KEY, used INTEGER, created REAL)')
             db.execute('DELETE FROM workers WHERE created < ?', (time.time()-86400,))
             row=db.execute('SELECT used FROM workers WHERE digest=?',(digest,)).fetchone()
@@ -423,22 +504,52 @@ class Toolbox:
         tasks=batch(args) or [args]
         for task in tasks:
             text=task.get('context') if isinstance(task,dict) else None
-            if not isinstance(text,str) or not text.lstrip().startswith('[toolbox-after:'):
+            if not isinstance(text,str) or '[toolbox-after:' not in text:
                 continue
             marker=re.match(r'\s*\[toolbox-after:([a-f0-9]{32})\](?:\s|$)',text)
             with self.lock:
                 item=self.collab.get(session_id)
                 if not (marker and text.count('[toolbox-after:')==1 and item and turn_id==item['turn']
-                        and marker[1] in item.get('receipts',())):
+                        and marker[1] in item.get('receipts',())
+                        and re.sub(r'\[writes:[^\]]*\]','',text[marker.end():]).strip()):
                     return {'action':'block','message':'Missing or stale Toolbox dependency. Verify locally.'}
         if session_id:
             try:
-                if self.read(session_id)[1]['workerLimit']>=0 and not self.reserve(session_id,turn_id,max(1,len(tasks))):
+                cfg=self.read(session_id)[1]
+                if cfg['scopes'] and len(tasks)>1 and not disjoint(tasks):
+                    return {'action':'block','message':'Missing or conflicting [writes:...] declarations. Serialize this batch.'}
+                if (cfg['adaptive'] or cfg['workerLimit']>=0) and not self.reserve(session_id,turn_id,max(1,len(tasks))):
                     return {'action':'block','message':'Toolbox worker limit reached or turn unknown. Continue locally.'}
             except Exception:
                 return {'action':'block','message':'Toolbox could not verify worker budget. Continue locally.'}
 
+    def incident_check(self,sid,turn,call,tool,status,result):
+        if not sid or not turn or not call:
+            return
+        with self.lock:
+            row=self.collab.get(sid)
+            if (not row or 'events' not in row or row['turn']!=turn or 'consultation' in row
+                    or call in row['events'] or len(row['events'])>=1024):
+                return
+            row['events'].add(call)
+            data=payload(result)
+            failed=tool!='delegate_task' and tool_failed(tool,status,data)
+            row['streak']=row['streak']+1 if failed else 0
+            if row['streak']!=2 or not data or 'toolbox_check' in data or sid in self.pending:
+                return
+            key,cfg=self.read(sid)
+            if not cfg['incident'] or row['epoch']!=self.ctx.state.get('consent_'+key):
+                return
+            row['consultation']='pending'
+            self.pending[sid]=row
+        advice=self.consult_once(sid,turn,'two consecutive tool failures',row,row['incidentRoute'])
+        if advice:
+            return json.dumps({**data,'toolbox_check':advice},ensure_ascii=False)
+
     def receipt(self, *, tool_name=None,args=None,result=None,session_id=None,turn_id=None,status=None,**kw):
+        check=self.incident_check(session_id,turn_id,kw.get('tool_call_id'),tool_name,status,result)
+        if check:
+            return check
         if (tool_name!='delegate_task' or not isinstance(args,dict) or args.get('action','spawn')!='spawn'
                 or status not in ('ok','success') or not session_id or not turn_id):
             return
@@ -449,9 +560,23 @@ class Toolbox:
             item=self.collab.get(session_id)
             if not item or item['turn']!=turn_id or item['guidance']=='none':
                 return
-            token=secrets.token_hex(16)
-            item['receipts']=[*item.get('receipts',[])[-15:],token]
-            item.update(delegation='complete',call=kw.get('tool_call_id'))
+            call=kw.get('tool_call_id')
+            stages=[t.get('toolbox_role') for t in batch(args) if t.get('toolbox_role') in
+                    ('research','implement','analyze','review')]
+            seen=item.setdefault('batches',{})
+            token=seen.get(call) if call else None
+            if not token:
+                token=secrets.token_hex(16)
+                if call:
+                    if len(seen)>=16:
+                        seen.pop(next(iter(seen)))
+                    seen[call]=token
+                item['receipts']=[*item.get('receipts',[])[-15:],token]
+                if stages:
+                    item['stages']=(item.get('stages',[])+stages)[-16:]
+            if 'implement' in stages:
+                data['toolbox_review']='Verify implementation against the original request and test independently. This receipt is not acceptance.'
+            item.update(delegation='complete',call=call)
             self.details(item,data,kw.get('duration_ms'))
             return json.dumps({**data,'toolbox_receipt':token},ensure_ascii=False)
 
@@ -463,6 +588,19 @@ class Toolbox:
         item['ms']=ms if type(ms) is int and ms>=0 else None
 
     def observe_tool(self, *, session_id=None, turn_id=None, tool_name=None, status=None, **_):
+        with self.lock:
+            row=self.collab.get(session_id)
+            if row and row['turn']==turn_id and 'ceiling' in row and not row['restricted']:
+                call=_.get('tool_call_id')
+                if call and call in row['seen']:
+                    return
+                if call and len(row['seen'])<1024:
+                    row['seen'].add(call)
+                data=payload(_.get('result'))
+                failed=tool_failed(tool_name,status,data)
+                row['failures']=row['failures']+1 if failed else 0
+                if row['failures']==2 or (tool_name in ('patch','write_file') and not failed and status in ('ok','success')):
+                    row.update(ceiling=max(2,row['ceiling']),trigger='errors' if failed else 'edit')
         if tool_name != 'delegate_task' or not session_id or not turn_id or status not in (None,'ok','success','error','blocked'):
             return
         with self.lock:
@@ -586,7 +724,8 @@ class Toolbox:
                         return '', None
                 elif (not cfg['advisor'] or self.pending.get(sid) is not marker
                       or (task!=ROUTES[cfg['advisorRoute']] and not (isinstance(marker,tuple) and task in marker))
-                      or (prompt==REVIEW and not cfg['consult'])):
+                      or (prompt==REVIEW and (not cfg['consult'] or marker.get('epoch')!=
+                          self.ctx.state.get('consent_'+self.read(sid)[0])))):
                     return '', None
             result = self.ctx.llm.complete(task=task, purpose=task, max_tokens=limit, timeout=6 if prompt==REVIEW else 14,
                 messages=[{'role':'system','content':prompt},{'role':'user','content':text}])
@@ -680,6 +819,9 @@ class Toolbox:
 
 
 def register(ctx):
+    if hasattr(ctx,'register_delegation_provider'):
+        from .roles import RoleRoutes
+        ctx.register_delegation_provider(RoleRoutes())
     box=Toolbox(ctx)
     for key,label in [('toolbox_neo','Neo'),('toolbox_advisor','Advisor'),('toolbox_advisor_alt','Advisor B')]:
         ctx.register_auxiliary_task(key,display_name='Toolbox · '+label,description='Optional '+label+' model for Hermes Toolbox')

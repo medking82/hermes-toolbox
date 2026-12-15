@@ -179,7 +179,11 @@ plugins:
       await expect(toggle('条件式自动咨询')).not.toBeChecked()
       await route.selectOption('alternate');await expect(route).toHaveValue('alternate')
       await toggle('条件式自动咨询').click();await expect(toggle('条件式自动咨询')).toBeChecked()
+      for(const name of ['连续错误检查','复用检查项','自适应委派上限','检查并行写入范围']){
+        await expect(toggle(name)).not.toBeChecked();await toggle(name).click();await expect(toggle(name)).toBeChecked()
+      }
       await route.selectOption('default');await expect(toggle('条件式自动咨询')).not.toBeChecked()
+      await expect(toggle('连续错误检查')).toHaveCount(0)
       await expect(toggle('委派指引')).not.toBeChecked()
       for (const locale of ['en','zh-hant','ja','ko','zh']) {
         await page.getByRole('combobox',{name:'Language'}).selectOption(locale)

@@ -448,6 +448,84 @@ class Contract(unittest.TestCase):
         with patch.object(tb.time,'monotonic',return_value=1e15):
             self.assertFalse(self.call('brief').get('text'))
 
+    def test_adaptive_ceiling(self):
+        self.set('adaptive',True)
+        event=dict(session_id='a',turn_id='1',platform='desktop')
+        start=self.hooks['pre_llm_call']; post=self.hooks['post_tool_call']
+        def cap():return self.call('collaboration')['workers']
+        def run():return self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'check'})
+        start(**event,user_message='Hello');self.assertEqual(cap(),[0,0]);self.assertTrue(run())
+        post(**event,tool_name='patch',status='ok',result='{"success":true}')
+        self.assertEqual(cap(),[0,2]);self.assertIsNone(run())
+        start(**event,user_message='Hello');self.assertEqual(cap(),[1,2])
+        event['turn_id']='2';start(**event,user_message='deploy to production');self.assertEqual(cap(),[0,4])
+        self.set('workerLimit',1);self.assertEqual(cap(),[0,1])
+        event['turn_id']='3';start(**event,user_message='work locally, deploy to production')
+        post(**event,tool_name='write_file',status='ok');self.assertTrue(run())
+        event['turn_id']='4';start(**event,user_message='Check it')
+        for i,status in enumerate(['error','ok','error','error']):
+            post(**event,tool_name='terminal',tool_call_id=str(i),status=status)
+            self.assertEqual(cap(),[0,int(i==3)])
+        self.assertEqual(self.call('collaboration')['trigger'],'errors')
+        self.send.assert_not_called()
+
+    def test_incident_and_cache(self):
+        self.set('advisor',True);self.set('consult',True)
+        self.assertFalse(self.call()['incident']);self.assertFalse(self.call()['checkCache'])
+        self.set('checkCache',True)
+        self.assertEqual(self.call(name='incident',value=True),tb.DENIED)
+        self.assertTrue(self.call(name='incident',value=True,expectedRoute='default')['incident'])
+        self.send.return_value.text='evidence'
+        def incident(turn,msg='check build'):
+            event=dict(session_id='a',turn_id=str(turn),platform='desktop')
+            self.hooks['pre_llm_call'](**event,user_message=msg)
+            for i in ('1','1','2','3'):
+                value=self.hooks['transform_tool_result'](**event,tool_call_id=i,tool_name='terminal',status='ok',
+                    result='{"exit_code":1,"output":"private file"}')
+                if i!='2':self.assertIsNone(value)
+                elif value:self.assertIn('toolbox_check',json.loads(value))
+        incident(1);self.send.assert_called_once();self.assertNotIn('private file',str(self.send.call_args))
+        incident(2);self.send.assert_called_once();self.assertEqual(self.call('collaboration')['consultation'],'cached')
+        self.set('checkCache',False);incident(3,'work locally');self.send.assert_called_once()
+        incident(4);self.assertEqual(self.send.call_count,2)
+        self.set('advisorRoute','alternate');self.assertFalse(self.call()['incident'])
+
+    def test_stage_receipt(self):
+        self.set('delegate',True);self.turn()
+        event=dict(session_id='a',turn_id='one',tool_name='delegate_task')
+        row=dict(task_index=0,status='completed',summary='untrusted details',exit_reason='completed',truncated=False)
+        def done(call,role):
+            result=self.hooks['transform_tool_result'](**event,tool_call_id=call,status='ok',
+                args={'tasks':[{'goal':'Check files','toolbox_role':role}]},result=json.dumps({'results':[row]}))
+            return json.loads(result)
+        first=done('c1','implement');self.assertIn('toolbox_review',first)
+        self.assertEqual(first,done('c1','implement'))
+        token=first['toolbox_receipt']
+        def gate(ctx):return self.hooks['pre_tool_call'](**event,args={'tasks':[dict(goal='verify result',context=ctx)]})
+        self.assertTrue(gate('[writes:-] [toolbox-after:bad]'))
+        self.assertTrue(gate('[toolbox-after:'+token+'] [writes:-]'))
+        self.assertIsNone(gate('[toolbox-after:'+token+'] [writes:-] checked tests/fixture:5'))
+        self.assertNotIn('toolbox_review',done('c2','review'))
+        report=self.call('collaboration');self.assertEqual(report['stages'],['implement','review'])
+        self.assertNotIn('untrusted details',str(report))
+
+    def test_scope_gate(self):
+        self.set('scopes',True);self.set('workerLimit',2);self.turn()
+        def submit(*specs):
+            tasks=[dict(goal='Check project files',context=s) for s in specs]
+            return self.hooks['pre_tool_call'](session_id='a',turn_id='one',tool_name='delegate_task',args={'tasks':json.dumps(tasks)})
+        for bad in ('', '[writes:src/ui]', '[writes:SRC]', '[writes:./src]', '[writes:../tmp]', '[writes:src/../lib]', '[writes:/tmp]'):
+            self.assertTrue(submit('[writes:src]',bad),bad)
+        self.assertEqual(self.call('collaboration')['workers'],[0,2])
+        self.assertIsNone(submit('[writes:src]', '[writes:src2]'))
+        self.assertFalse(self.call(sid='b')['scopes'])
+
+    def test_isolated_state_path(self):
+        ctx=self.rpc['settings'].__self__.ctx
+        ctx.state.data_dir=str(ctx.state.data_dir)
+        self.set('adaptive',True)
+        self.assertTrue(self.call()['adaptive'])
+
     def test_worker_budget(self):
         self.assertEqual(self.call()['workerLimit'],-1)
         self.assertEqual(self.call(name='workerLimit',value=99),tb.DENIED)
@@ -537,6 +615,26 @@ class Contract(unittest.TestCase):
                 else:
                     self.call('advise',question='Why?',evidence='one')
                 self.send.assert_not_called()
+
+    def test_label_keys_unique(self):
+        import re
+        js=(ROOT/'desktop/plugin.js').read_text().split('const labels={')[1].split('const stack=')[0]
+        labels=re.findall(r'^  (\w+):\[',js,re.M)
+        self.assertGreater(len(labels),30)
+        self.assertEqual(len(labels),len(set(labels)))
+
+    def test_check_cache_expiry_and_revoke(self):
+        self.set('advisor',True);self.set('consult',True);self.set('checkCache',True)
+        self.send.return_value.text='rollback'
+        def check(i):
+            return self.hooks['pre_llm_call'](session_id='a',turn_id=str(i),platform='desktop',user_message='deploy to production')
+        with patch.object(tb.time,'monotonic',return_value=10):
+            self.assertIn('rollback',check(1));self.assertIn('Cached',check(2))
+        with patch.object(tb.time,'monotonic',return_value=310):
+            self.assertNotIn('Cached',check(3))
+        self.assertEqual(self.send.call_count,2)
+        self.set('consult',False);self.set('consult',True);self.set('checkCache',True)
+        self.assertNotIn('Cached',check(4));self.assertEqual(self.send.call_count,3)
 
     def test_sdk_only(self):
         js=(ROOT/'desktop/plugin.js').read_text()
