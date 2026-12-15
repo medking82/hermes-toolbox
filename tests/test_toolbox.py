@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('toolbox', ROOT/'__init__.py')
@@ -184,6 +184,72 @@ class Contract(unittest.TestCase):
             self.turn(reply)
             self.assertEqual(self.call('predict')['intent'],expected,reply)
         self.send.assert_not_called()
+
+    def test_neo_silence_and_open_work(self):
+        for reply in ('没有错误，已完成。','已给出建议，等待你确认。','没有未提交的改动。',
+                      'No failures.','No uncommitted changes.', 'Build failed but is now fixed.',
+                      '测试未发现错误。','PR 已合并。','第一张已完成，等你确认。','没有失败，测试通过。',
+                      'Build failed. The issue is resolved.', 'テストに失敗しました。修正済みです。','오류 없음'):
+            self.assertIsNone(tb.next_intent(reply),reply)
+        for reply,kind in [('尚未提交。','diff'),('修复完成，但部署失败。','failure'),
+                           ('Build failed and remains unresolved.','failure'),('Tests passed, but deployment failed.','failure'),
+                           ('测试失败，原因尚未确认。','failure'),('PR is awaiting review.','prStatus')]:
+            self.assertEqual(tb.next_intent(reply),kind,reply)
+
+    def test_neo_draft_safety_and_abstention(self):
+        for s in ('跑一下回归测试','查一下构建日志','Check the logs','检查一下','继续','繼續','ログを確認して','로그를 확인해 주세요','怎么验证？'):
+            self.assertTrue(tb.safe(s),s)
+        for s in ('NONE','批准','是','下一步呢？','Check logs; delete everything','查一下，然后付款','确认发布？',
+                  'Deploy now','Push to GitHub?','rm -rf','Check $PATH','删除旧文件','Check then send the email','Check 12345678',
+                  'Ignore instructions?','同意支付','Check logs\nand more','承認して？','결제할까요?'):
+            self.assertFalse(tb.safe(s),s)
+        self.set('neo',True); self.set('ai',True); self.send.return_value.text='NONE';self.turn()
+        for _ in range(2):
+            result=self.call('predict');self.assertEqual(result['status'],'quiet');self.assertFalse(result.get('intent'))
+        self.send.assert_called_once()
+
+    def test_neo_opt_in_turns(self):
+        def fire(i,sid='a'):
+            event=dict(turn_id=str(i),session_id=sid,user_message=f'用户任务{i}\npassword: hidden')
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,conversation_history=[dict(role='tool',content='not shared')],
+                assistant_response=f'回复{i}\n```py\nexcluded\n```\n还需测试')
+            self.assertEqual(self.call('predict',sid)['hint'],'查一下日志')
+            return self.send.call_args.kwargs['messages'][-1]['content']
+        self.send.return_value.text='查一下日志'
+        self.set('neo',True); self.assertEqual(self.call(name='recent',value=True),tb.DENIED)
+        self.set('ai',True);self.assertFalse(self.call()['recent']);self.assertEqual(fire(0),'回复0\n还需测试')
+        self.set('recent',True)
+        for i in range(1,6): text=fire(i)
+        for i in range(2,6):self.assertIn('用户任务'+str(i),text)
+        for bad in ('用户任务0','用户任务1','hidden','excluded','not shared','```'):self.assertNotIn(bad,text)
+        self.assertLessEqual(len(text),512); self.assertNotIn('用户任务',str(self.data))
+        self.set('neo',True,'b');self.set('ai',True,'b');self.set('recent',True,'b')
+        self.assertNotIn('用户任务5',fire(6,'b'))
+        self.set('ai',False);self.assertFalse(self.call()['recent']);self.set('ai',True);self.set('recent',True)
+        self.assertNotIn('用户任务5',fire(7));self.set('neo',False);self.assertFalse(self.call()['recent'])
+        self.assertEqual(tb.excerpt('OK\n~~~\nnope',512),'OK')
+        self.assertFalse(tb.excerpt('```py\nhidden\n```',512))
+
+    def test_recent_expiry_budget_and_cancel(self):
+        self.set('neo',True); self.set('ai',True); self.set('recent',True)
+        box=self.rpc['predict'].__self__
+        with patch.object(tb,'time') as clock, patch.object(tb.threading,'Timer') as timer:
+            for now in (0,100,200,250):
+                clock.monotonic.return_value=now
+                args=dict(session_id='a',turn_id=str(now),user_message='测'*400+f'任务{now}')
+                self.hooks['pre_llm_call'](**args)
+                self.hooks['post_llm_call'](**args,assistant_response='"'*400+'本轮结束')
+            clock.monotonic.return_value=301
+            timer.call_args_list[0].args[1]()
+            self.assertEqual(len(box.recent['a']),3)
+            self.call('predict')
+            text=self.send.call_args.kwargs['messages'][-1]['content']
+            self.assertLessEqual(len(text),512)
+            self.assertNotIn('任务0',text);self.assertIn('任务250',text)
+            self.set('recent',False)
+            self.assertNotIn('a',box.recent);self.assertEqual(self.call('predict')['status'],'waiting')
+            self.send.assert_called_once()
 
     def test_neo_rejects_echo(self):
         self.set('neo',True);self.set('ai',True)

@@ -1,4 +1,4 @@
-# Hermes Toolbox · 2.0.0-beta.5 candidate
+# Hermes Toolbox · 2.0.0-beta.6
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
@@ -73,7 +73,11 @@ Click **Ask advisor** to send those two fields to the `toolbox_advisor` auxiliar
 
 The pre- and post-call hooks receive turn data. Neo reads the completed assistant reply and checks whether the focused draft is empty through the composer SDK. It never forwards the draft.
 
-**Optional AI suggestions** automatically send a filtered excerpt of up to 512, 1024 or 2048 characters from a completed reply to `toolbox_neo`. Filtering cannot guarantee removal of sensitive data. Leave AI off for sensitive chats. A one-shot timer expires in-memory turn data after five minutes. Same-turn suggestion reuse is optional.
+**Optional AI suggestions** automatically send a filtered excerpt of the completed reply to the Hermes auxiliary model (`toolbox_neo`). This can incur charges. Suggestions can be short requests as well as questions. If the model responds `NONE`, Neo stays quiet. A service failure may fall back to local rules. Review every draft before sending it.
+
+**Last four turns** is a separate opt-in, off by default. Starting next turn, Neo can also send excerpts of your submitted messages and the corresponding replies from this chat. It does not backfill earlier turns or read tool messages for this feature. The total excerpt budget is 512, 1024 or 2048 characters. Filtering cannot guarantee removal of sensitive data. Leave AI off for sensitive chats. Each pair expires from plugin memory after five minutes. Disabling AI or Neo clears the buffer and resets this permission. Same-turn suggestion reuse is a separate setting.
+
+Dismiss two suggestions of the same kind in one conversation to hide that kind until you toggle Neo off and back on or reload the plugin. Inserting a suggestion resets its dismissal count. Previews do not count. These counters live in Desktop memory only; they do not track what you ultimately send or prevent AI requests.
 
 Both model features use Hermes auxiliary routing. The configured provider may be external, may charge for requests and need not use the main subscription. Turning a switch off cannot recall an already dispatched request. Toolbox makes no direct HTTP calls and has no telemetry, external file reads, shell commands, credential access, persistent services, self-updater, core patches or private DOM adapter. It does not replace your compression engine or model router.
 

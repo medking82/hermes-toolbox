@@ -4,14 +4,14 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.0.0-beta.5'}
+const release={version:'2.0.0-beta.6'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
   platform:['Which checks are still missing on the other platform?','另一个平台还缺哪些验证？','另一個平台還缺哪些驗證？','別の環境で未確認の項目は？','다른 플랫폼에서 아직 확인하지 않은 항목은 무엇인가요?'],
-  prStatus:['What is still blocking approval or merge?','审核或合并还卡在哪一步？','審核或合併還卡在哪一步？','レビューやマージを妨げている点は？','승인이나 병합을 막는 문제가 무엇인가요?'],
-  regress:['Which regression test would catch this issue?','哪项回归测试能复现原问题？','哪項回歸測試能重現原問題？','元の問題を再現できる回帰テストは？','기존 문제를 재현할 회귀 테스트는 무엇인가요?'],
+  prStatus:['Check the PR review status','查一下 PR 审核进度','查一下 PR 審核進度','PR のレビュー状況を確認して','PR 검토 상태를 확인해 주세요'],
+  regress:['Run the regression tests','跑一下回归测试','跑一下回歸測試','回帰テストを実行して','회귀 테스트를 실행해 주세요'],
   dispatched:['Background work dispatched; final result unknown','已派发后台任务，最终结果未知','已派發背景工作，最終結果未知','バックグラウンドで開始、結果未確認','백그라운드 작업 시작, 결과 미확인'],
   complete:['Batch returned in full; verify the findings','批次已完整返回，结论待核实','批次已完整回傳，結論待核實','全件返却、内容は要確認','전체 결과 수신, 내용 검증 필요'],
   doctor:['System check','系统检查','系統檢查','システム診断','시스템 점검'],
@@ -36,6 +36,11 @@ const labels={
   neo:['Neo · Next prompt','Neo · 下一句建议','Neo · 下一句建議','Neo · 次の質問','Neo · 다음 질문'],
   intro:['Local rules after the next reply. Click a suggestion to fill an empty draft. Nothing is sent.','下一次回复后使用本地规则。点击建议只填入空草稿，不会发送。','下一次回覆後使用本機規則。點擊建議只填入空草稿，不會送出。','次の返信からローカルで提案。クリックで空の下書きに挿入し、送信しません。','다음 답변부터 로컬 제안. 클릭하면 빈 초안에만 입력되며 전송되지 않습니다.'],
   ai:['AI suggestions','AI 预测','AI 預測','AI 提案','AI 제안'],
+  recent:['Last four turns','最近四轮对话','最近四輪對話','直近4ターン','최근 4개 대화'],
+  sharing:['Also send excerpts of your messages and replies to the auxiliary model, starting next turn (5 min). Filtering may miss sensitive details.','从下一轮起，也会向辅助模型发送你和助手的对话节选（5 分钟内）。过滤可能遗漏敏感信息。','從下一輪起，也會向輔助模型傳送你和助手的對話節錄（5 分鐘內）。過濾可能遺漏敏感資訊。','次のターンから5分以内のあなたの発言と返信の抜粋も補助モデルに送信します。機密情報が残る場合があります。','다음 턴부터 5분 이내의 사용자 메시지와 답변 일부도 보조 모델로 전송합니다. 민감한 정보가 남을 수 있습니다.'],
+  quiet:['No suggestion this turn','本轮无建议','本輪無建議','今回は提案なし','이번에는 제안 없음'],
+  muted:['Paused after two dismissals','已连续忽略两次，暂停同类建议','已連續略過兩次，暫停同類建議','2回閉じたため同種の提案を停止','두 번 닫아 유사 제안 중지'],
+  diff:['Show the uncommitted changes','看看还有哪些改动没提交','看看還有哪些變更未提交','未コミットの変更を見せて','커밋하지 않은 변경사항을 보여 주세요'],
   consent:['Automatically sends a filtered reply excerpt to the Hermes auxiliary model. May incur charges. Never sends unsent drafts.','自动把过滤后的回复节选发给 Hermes 辅助模型，可能计费。不发送未提交的草稿。','自動將過濾後的回覆節錄傳給 Hermes 輔助模型，可能計費。不傳送未提交的草稿。','返信の抜粋を Hermes 補助モデルに自動送信します。課金の可能性あり。下書きは送りません。','필터링한 답변 일부를 Hermes 보조 모델에 자동 전송합니다. 비용이 발생할 수 있으며 초안은 전송하지 않습니다.'],
   budget:['Excerpt length','节选字符数','節錄字數','抜粋の文字数','발췌 길이'],
   reuse:['Reuse this turn’s AI suggestion for 5 min','本轮 AI 建议复用 5 分钟','本輪 AI 建議重用 5 分鐘','今回の AI 提案を5分間再利用','이번 AI 제안 5분간 재사용'],
@@ -88,6 +93,17 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const idx=Math.max(0,locales.indexOf(lang))
     return [value,key=>labels[key]?.[idx] || key]
   }
+  const dismissed=new Map()
+  const kind=p=>p.hint?'ai:'+p.category:p.intent
+  function feedback(sid,p,accepted){
+    if(p.sample || !current(sid) || p!==state.proposal)return
+    if(!dismissed.has(sid)){
+      if(dismissed.size>=64)dismissed.delete(dismissed.keys().next().value)
+      dismissed.set(sid,new Map())
+    }
+    const counts=dismissed.get(sid),key=kind(p)
+    counts.set(key,accepted?0:(counts.get(key)||0)+1)
+  }
   async function refresh(){
     const sid=host.state.focusedSessionId.get(), ticket=++seq
     update({sid,cfg:null,notice:null,proposal:null,error:false,saving:false})
@@ -104,6 +120,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     update({saving:true,error:false,proposal:null,notice:null})
     try{
       const cfg=await call(sid,'settings',{name,value})
+      if(name==='neo' && cfg?.neo===false)dismissed.delete(sid)
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
   }
@@ -226,7 +243,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h(Doctor,{t,sid,cfg,saving}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
-          toggle('ai','consent'),cfg.ai && h('div',{style:stack},h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
+          toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
+            h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
           h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · '))),
         toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),
@@ -285,13 +303,14 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         if(!eligible())return
         if(draft!==''){update({notice:{status:'draft'},proposal:null});return}
         const inserted=await host.composer.insertText(sid,text,{mode:'inline'})
+        if(inserted)feedback(sid,proposal,true)
         if(proposal===state.proposal)update(inserted?{proposal:null}:{notice:{status:'error'},proposal:null})
       }catch{if(proposal===state.proposal)update({notice:{status:'error'},proposal:null})}
       finally{inserting.current=false}
     }
     return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted,...(overlay?{...control,padding:'3px 9px',pointerEvents:'auto'}:{})}},
       h('span',null,proposal.sample?t('preview'):'Neo'),h('button',{onClick:accept,title:text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:1}},text),
-      h('button',{'aria-label':t('dismiss'),onClick:()=>update({proposal:null}),style:{padding:'2px 8px'}},'×'))
+      h('button',{'aria-label':t('dismiss'),onClick:()=>{if(eligible()){feedback(sid,proposal,false);update({proposal:null})}},style:{padding:'2px 8px'}},'×'))
   }
   let timer,epoch=0
   async function turn(busy){
@@ -312,7 +331,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         const r=await call(sid,'predict')
         if(!live() || await host.composer.getDraft(sid)!=='' || !live())return
         const {status,ms,cached,model}=r
-        update({notice:{status,ms,cached,model},proposal:r.hint||r.intent?r:null})
+        const muted=dismissed.get(sid)?.get(kind(r))>=2
+        update({notice:{status:muted?'muted':status,ms,cached,model},proposal:!muted&&(r.hint||r.intent)?r:null})
       }catch{if(live())update({notice:{status:'error'}})}
     },350)
   }
