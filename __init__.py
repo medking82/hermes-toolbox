@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
+from contextlib import closing, contextmanager
 import threading
 import time
 import unicodedata
@@ -146,7 +148,7 @@ class Toolbox:
         self.turns = {}
         self.recent = {}
         self.pending = {}
-        self.drafts = {}
+
         self.collab = {}
         self.dispatch = [threading.RLock() for _ in range(128)]
 
@@ -196,23 +198,34 @@ class Toolbox:
                 _, cfg = self.read(sid)
             return dict(available=True,toolbox_version=VERSION,**cfg)
 
+    @contextmanager
+    def handoff(self):
+        # The draft RPC and first pre-call hook can run in different registrations.
+        root = self.ctx.state.data_dir
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(root / 'handoff.sqlite3', timeout=1)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS drafts (digest TEXT PRIMARY KEY, created REAL, switches TEXT)')
+            now = time.time()
+            db.execute('DELETE FROM drafts WHERE created <= ? OR created > ?', (now-120,now))
+            yield db
+
     def draft(self, params, **_):
         # Never accept prompt text, provider settings or automatic AI consent.
         values = params.get('settings')
         if (set(params) != {'settings'} or not isinstance(values, dict) or not values or
                 any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items())):
             return DENIED
-        with self.lock:
-            now = time.monotonic()
-            self.drafts = {k:v for k,v in self.drafts.items() if v[0] > now}
-            if len(self.drafts) >= 64:
+        with self.handoff() as db:
+            if db.execute('SELECT count(*) FROM drafts').fetchone()[0] >= 64:
                 return DENIED
             ticket = secrets.token_hex(24)
-            self.drafts[ticket] = (now + 120, dict(values))
+            db.execute('INSERT INTO drafts VALUES (?,?,?)',
+                       (hashlib.sha256(ticket.encode()).hexdigest(),time.time(),json.dumps(values)))
             return {'ticket':ticket}
 
     def adopt(self, sid, history, first):
-        if not history or not self.drafts or history[-1].get('role') != 'user':
+        if not history or history[-1].get('role') != 'user':
             return
         text = history[-1].get('content')
         if isinstance(text,list):
@@ -220,11 +233,17 @@ class Toolbox:
         tickets = isinstance(text,str) and re.findall(r'\n\n\[toolbox:([a-f0-9]{48})\]',text)
         if not tickets:
             return
-        item = self.drafts.pop(tickets[-1],None)
-        if first is True and item and item[0] > time.monotonic():
+        digest = hashlib.sha256(tickets[-1].encode()).hexdigest()
+        with self.handoff() as db:
+            item = db.execute('SELECT switches FROM drafts WHERE digest=?',(digest,)).fetchone()
+            db.execute('DELETE FROM drafts WHERE digest=?',(digest,))
+        if first is True and item:
+            values = json.loads(item[0])
+            if not isinstance(values,dict) or any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items()):
+                return
             key,cfg = self.read(sid)
             if not self.ctx.state.get(key,{}):
-                self.ctx.state.set(key,{**cfg,**item[1]})
+                self.ctx.state.set(key,{**cfg,**values})
 
     def start(self, *, session_id='', turn_id=None, **_):
         if not session_id or not turn_id:

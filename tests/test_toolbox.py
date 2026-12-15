@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import threading
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,9 @@ class Contract(unittest.TestCase):
         self.rpc, self.hooks, self.tasks = {}, {}, {}
         self.send = Mock(return_value=SimpleNamespace(text='How can I reproduce this?',model='fixture'))
         self.data = {}
-        ctx = SimpleNamespace(state=SimpleNamespace(get=self.data.get,set=self.data.__setitem__),
+        root=tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        ctx = SimpleNamespace(state=SimpleNamespace(get=self.data.get,set=self.data.__setitem__,data_dir=Path(root.name)),
             register_rpc=self.rpc.__setitem__,register_hook=self.hooks.__setitem__,
             llm=SimpleNamespace(complete=self.send),
             register_auxiliary_task=lambda key,**opts:self.tasks.update({key:opts}))
@@ -62,6 +65,20 @@ class Contract(unittest.TestCase):
         self.set('delegate',False)
         self.assertFalse(start('a',prepare()))
         self.send.assert_not_called()
+
+    def test_first_send_across_registrations(self):
+        origin=self.rpc['draft'].__self__
+        history=lambda ticket:[{'role':'user','content':f'test\n\n[toolbox:{ticket}]'}]
+        def claim(sid,token):
+            tb.Toolbox(origin.ctx).adopt(sid,history(token),True)
+        token=origin.draft({'settings':{'neo':True,'delegate':True,'auto':True}})['ticket']
+        claim('a',token);claim('b',token)
+        self.assertTrue(all(self.call()[k] for k in ('neo','delegate','auto')))
+        self.assertFalse(self.call()['ai'] or self.call()['recent'] or self.call(sid='b')['neo'])
+        with patch.object(tb.time,'time',return_value=100):
+            token=origin.draft({'settings':{'neo':True}})['ticket']
+        with patch.object(tb.time,'time',return_value=220): claim('b',token)
+        self.assertFalse(self.call(sid='b')['neo'])
 
     def test_local(self):
         self.assertFalse(self.call()['neo'])

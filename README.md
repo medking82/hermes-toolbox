@@ -26,7 +26,7 @@ On a guided turn, Settings shows the latest observed `delegate_task` spawn, mode
 
 The plugin keeps status, model names, elapsed time, call identifiers and up to 16 receipts for the current guided turn in memory. It does not retain task text or summaries in this record. Changing either guidance switch clears the record. Hermes itself may retain tool messages and receipt IDs in normal session history.
 
-When you send, the plugin places a random, single-use identifier in the model-facing copy of the message. The main model may see this identifier. It contains no settings or credentials. The local plugin keeps the selected switches in memory for up to two minutes and consumes the identifier on the first turn. A fresh chat starts with all switches off.
+When you send with draft settings, the main model may see a random, single-use identifier. The plugin stores only its hash, creation time and selected switches in `handoff.sqlite3` in the profile's plugin data directory. The identifier expires after two minutes. The plugin deletes the record on use and clears expired records at the next handoff; unused records may remain on disk until then. A fresh chat starts with all switches off. The handoff cannot enable AI predictions or recent dialogue sharing.
 
 This plugin does not implement account-bound subscription advisors, worker model selection, compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
 
