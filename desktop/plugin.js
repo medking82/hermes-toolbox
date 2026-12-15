@@ -4,7 +4,7 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.0.0-beta.6'}
+const release={version:'2.0.0-beta.7'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
@@ -70,6 +70,13 @@ const labels={
   draft:['Draft kept','已保留原草稿','已保留原草稿','下書きを保持','초안 유지'],
   waiting:['Waiting for a completed reply','等待完整回复','等待完整回覆','返信を待っています','답변 대기 중'],
   local:['Local','本地规则','本機規則','ローカル','로컬'],
+  fallbackLocal:['Local fallback','本地回退','本機備援','ローカル代替','로컬 대체'],
+  usage:['Suggestion activity','建议使用记录','建議使用記錄','提案の利用状況','제안 사용 기록'],
+  inserted:['Inserted','填入草稿','填入草稿','挿入','삽입'],
+  ignored:['Dismissed','已忽略','已略過','閉じた回数','닫음'],
+  pausedCount:['Paused categories','暂停类别','暫停類別','停止中の種類','중지된 유형'],
+  resetFeedback:['Reset feedback and resume','清除记录并恢复建议','清除記錄並恢復建議','履歴を消去して再開','기록 지우고 다시 시작'],
+  usageNote:['This chat only. Previews are excluded. Inserting a draft does not send it.','只统计本对话，不含预览。填入草稿不代表已发送。','僅統計此對話，不含預覽。填入草稿不代表已送出。','この会話のみ。プレビューは除外。挿入しても送信されません。','이 대화만 집계합니다. 미리보기는 제외하며 삽입해도 전송되지 않습니다.'],
   filtered:['Filtered','已过滤','已過濾','除外済み','필터링됨'],
   cached:['Cached','已复用','已重用','再利用','재사용'],
   used:['Already requested','本轮已请求','本輪已請求','リクエスト済み','이미 요청함']
@@ -95,14 +102,28 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   }
   const dismissed=new Map()
   const kind=p=>p.hint?'ai:'+p.category:p.intent
+  const paused=(sid,p)=>dismissed.get(sid)?.streak.get(kind(p))>=2
+  function origin(p){
+    if(p.sample)return 'preview'
+    if(p.hint)return 'ai'
+    if(!p.intent)return null
+    return p.status==='local'?'local':'fallbackLocal'
+  }
+  function summary(sid){
+    const row=dismissed.get(sid)
+    return {inserted:row?.inserted||0,ignored:row?.ignored||0,
+      paused:row?[...row.streak.values()].filter(n=>n>=2).length:0}
+  }
+  function reset(sid){dismissed.delete(sid)}
   function feedback(sid,p,accepted){
     if(p.sample || !current(sid) || p!==state.proposal)return
     if(!dismissed.has(sid)){
       if(dismissed.size>=64)dismissed.delete(dismissed.keys().next().value)
-      dismissed.set(sid,new Map())
+      dismissed.set(sid,{inserted:0,ignored:0,streak:new Map()})
     }
-    const counts=dismissed.get(sid),key=kind(p)
-    counts.set(key,accepted?0:(counts.get(key)||0)+1)
+    const row=dismissed.get(sid),key=kind(p)
+    row[accepted?'inserted':'ignored']++
+    row.streak.set(key,accepted?0:(row.streak.get(key)||0)+1)
   }
   async function refresh(){
     const sid=host.state.focusedSessionId.get(), ticket=++seq
@@ -120,7 +141,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     update({saving:true,error:false,proposal:null,notice:null})
     try{
       const cfg=await call(sid,'settings',{name,value})
-      if(name==='neo' && cfg?.neo===false)dismissed.delete(sid)
+      if(name==='neo' && cfg?.neo===false)reset(sid)
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
   }
@@ -230,6 +251,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
     const [box,t]=useBox(),{sid,cfg,saving,error,notice}=box
+    const stats=summary(sid)
     const busy=useValue(host.state.busy),[collab,setCollab]=useState(null)
     useEffect(()=>{
       let active=true
@@ -246,7 +268,15 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
             h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
-          h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · '))),
+          h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · ')),
+          h('details',{key:sid,style:control},h('summary',{style:{cursor:'pointer'}},t('usage')),
+            h('div',{style:{...stack,...muted,paddingTop:8}},
+              h('div',null,`${t('inserted')} ${stats.inserted} · ${t('ignored')} ${stats.ignored} · ${t('pausedCount')} ${stats.paused}`),
+              h('div',null,t('usageNote')),
+              h('button',{style:control,disabled:saving||!(stats.inserted||stats.ignored),onClick:()=>{
+                if(!current(sid))return
+                reset(sid);update(notice?.status==='muted'?{notice:null}:{})
+              }},t('resetFeedback'))))),
         toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),
         h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
         toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
@@ -309,7 +339,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       finally{inserting.current=false}
     }
     return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted,...(overlay?{...control,padding:'3px 9px',pointerEvents:'auto'}:{})}},
-      h('span',null,proposal.sample?t('preview'):'Neo'),h('button',{onClick:accept,title:text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:1}},text),
+      h('span',{style:{whiteSpace:'nowrap'}},proposal.sample?t('preview'):'Neo · '+(proposal.hint?'AI':t(origin(proposal)))),h('button',{onClick:accept,title:text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:1}},text),
       h('button',{'aria-label':t('dismiss'),onClick:()=>{if(eligible()){feedback(sid,proposal,false);update({proposal:null})}},style:{padding:'2px 8px'}},'×'))
   }
   let timer,epoch=0
@@ -331,7 +361,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         const r=await call(sid,'predict')
         if(!live() || await host.composer.getDraft(sid)!=='' || !live())return
         const {status,ms,cached,model}=r
-        const muted=dismissed.get(sid)?.get(kind(r))>=2
+        const muted=paused(sid,r)
         update({notice:{status:muted?'muted':status,ms,cached,model},proposal:!muted&&(r.hint||r.intent)?r:null})
       }catch{if(live())update({notice:{status:'error'}})}
     },350)

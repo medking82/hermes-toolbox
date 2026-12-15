@@ -28,9 +28,18 @@ onboarding: {run: false}
 stt: {enabled: false}
 auxiliary: {title_generation: {enabled: false}}
 plugins:
-  enabled: [hermes-toolbox]
+  enabled: [hermes-toolbox${fresh?', offline-stop':''}]
 `)
     fs.cpSync(process.env.TOOLBOX_SOURCE || path.resolve(source,'..'),path.join(base,'plugins/hermes-toolbox'),{recursive:true})
+    if(fresh){
+      // Exercise the real middleware and pre-call hook, without provider retries.
+      const stop=path.join(base,'plugins/offline-stop')
+      fs.mkdirSync(stop)
+      fs.writeFileSync(path.join(stop,'plugin.yaml'),'name: offline-stop\nversion: 1.0.0\ndescription: Offline test only\n')
+      fs.writeFileSync(path.join(stop,'__init__.py'),`def register(ctx):
+    ctx.register_hook('pre_llm_call',lambda **kw: {'action':'block','message':'Offline test completed'})
+`)
+    }
     if(!fresh){
       const probe=path.join(base,'desktop-plugins/theme-probe')
       fs.mkdirSync(probe,{recursive:true})
@@ -93,6 +102,7 @@ plugins:
       expect(await page.evaluate(()=>globalThis.__HERMES_PLUGIN_SDK__.host.composer.insertText(null,'Offline test'))).toBe(true)
       await page.keyboard.press('Enter')
       await page.waitForFunction(()=>!!globalThis.__HERMES_PLUGIN_SDK__.host.state.focusedSessionId.get(),null,{timeout:15000})
+      await expect(page.locator('body')).toContainText('Offline test completed',{timeout:15000})
       await expect.poll(()=>page.evaluate(()=>{const {host}=globalThis.__HERMES_PLUGIN_SDK__;return host.request('plugin.hermes-toolbox.settings',{session_id:host.state.focusedSessionId.get()})}),{timeout:30000}).toMatchObject({neo:true,delegate:true,auto:true,advisor:false,ai:false})
       await expect(page.locator('body')).not.toContainText('[toolbox:')
       console.log('PASS new draft, reset, first-turn adoption')
@@ -158,6 +168,9 @@ plugins:
       }
       await page.getByRole('combobox',{name:'Language'}).selectOption('en')
       await expect(toggle('Neo · Next prompt')).toBeChecked()
+      await page.getByText('Suggestion activity',{exact:true}).click()
+      await expect(page.getByText('Inserted 0 · Dismissed 0 · Paused categories 0',{exact:true})).toBeVisible()
+      await expect(page.getByRole('button',{name:'Reset feedback and resume'})).toBeDisabled()
       const initialSize=await page.evaluate(()=>({width:innerWidth,height:innerHeight}))
       await page.setViewportSize({width:760,height:1200})
       await page.getByRole('combobox',{name:'Language'}).scrollIntoViewIfNeeded()
@@ -167,6 +180,7 @@ plugins:
       await page.setViewportSize({width:740,height:470})
       const suggestion=page.getByRole('button',{name:'How can I reproduce the failure?'})
       await expect(suggestion).toBeVisible()
+      await expect(page.getByText('Preview',{exact:true})).toBeVisible()
       if(proof)await page.screenshot({path:path.join(proof,'strip.png')})
       await page.locator('[contenteditable="true"]:visible').last().click()
       await page.keyboard.type('Offline')
@@ -178,6 +192,8 @@ plugins:
       await expect.poll(draft).toBe('How can I reproduce the failure?')
       await page.setViewportSize(initialSize)
       await settings()
+      await page.getByText('建议使用记录',{exact:true}).click()
+      await expect(page.getByText('填入草稿 0 · 已忽略 0 · 暂停类别 0',{exact:true})).toBeVisible()
       await page.getByRole('button',{name:'预览本地建议'}).click()
       const zh=page.getByRole('button',{name:'怎样复现这个问题？'})
       await page.evaluate(()=>history.back())
