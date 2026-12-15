@@ -10,8 +10,9 @@ import time
 import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True,
-                consult=False, advisorRoute='default')
-VERSION = '2.1.0'
+                consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False)
+VERSION = '2.4.0'
+LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
 CHECKS = {
@@ -49,6 +50,16 @@ def payload(result):
     except (ValueError,RecursionError):
         return {}
     return data if isinstance(data,dict) else {}
+
+
+def batch(args):
+    tasks=args.get('tasks')
+    if isinstance(tasks,str):
+        try:
+            tasks=json.loads(tasks.strip())
+        except (ValueError,RecursionError):
+            return None
+    return tasks if isinstance(tasks,list) and tasks else None
 
 
 def completed(data,tasks):
@@ -173,6 +184,7 @@ class Toolbox:
         self.lock = threading.RLock()
         self.turns = {}
         self.recent = {}
+        self.briefs = {}
         self.pending = {}
 
         self.collab = {}
@@ -188,6 +200,8 @@ class Toolbox:
                   for name, default in DEFAULTS.items()}
         if values['budget'] not in (512, 1024, 2048):
             values['budget'] = 512
+        if values['workerLimit'] not in LIMITS:
+            values['workerLimit']=0
         if values['advisorRoute'] not in ROUTES:
             values.update(advisorRoute='default',consult=False)
         if not values['advisor']:
@@ -214,6 +228,8 @@ class Toolbox:
                     return DENIED
                 if name == 'budget' and value not in (512,1024,2048):
                     return DENIED
+                if name=='workerLimit' and value not in LIMITS:
+                    return DENIED
                 if name == 'ai' and value and not cfg['neo']:
                     return DENIED
                 if name == 'recent' and value and not cfg['ai']:
@@ -229,13 +245,16 @@ class Toolbox:
                     cfg['ai'] = False
                 if not cfg['ai']:
                     cfg['recent'] = False
+                if name=='brief':
+                    self.briefs.pop(sid,None)
+                    self.ctx.state.set('brief_'+key,secrets.token_hex(12))
                 self.ctx.state.set(key,cfg)
                 if name in ('auto','delegate'):
                     self.collab.pop(sid,None)
                 if name in ('neo','ai','recent','budget','reuse'):
                     self.turns.pop(sid,None)
                     self.recent.pop(sid,None)
-                if name in ('advisor','advisorRoute','consult'):
+                if name in ('advisor','advisorRoute','consult','roles'):
                     self.pending.pop(sid,None)
                 _, cfg = self.read(sid)
             return dict(available=True,toolbox_version=VERSION,**cfg)
@@ -326,6 +345,8 @@ class Toolbox:
                     _.get('platform')=='desktop' and not _.get('parent_session_id') and
                     not self.ctx.in_delegated_child(include_subprocesses=True)) else None
             row=self.collab[session_id]
+            if cfg['brief'] and _.get('platform')=='desktop' and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True):
+                row['briefEpoch']=self.ctx.state.get('brief_'+key)
             if topic:
                 row['consultation']='pending'
                 self.pending[session_id]=row
@@ -373,14 +394,33 @@ class Toolbox:
             return DENIED
         with self.lock:
             item = self.collab.get(session_id)
-            return {k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check')} if item else {'guidance':'unknown','delegation':'unobserved'}
+            report={k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check')} if item else {'guidance':'unknown','delegation':'unobserved'}
+            if item and self.read(session_id)[1]['workerLimit']>=0:
+                report['workers']=self.reserve(session_id,item['turn'],0)
+            return report
+
+    def reserve(self,sid,turn,count):
+        digest=hashlib.sha256(json.dumps([sid,turn]).encode()).hexdigest()
+        with self.handoff() as db:
+            limit=self.read(sid)[1]['workerLimit']
+            db.execute('CREATE TABLE IF NOT EXISTS workers (digest TEXT PRIMARY KEY, used INTEGER, created REAL)')
+            db.execute('DELETE FROM workers WHERE created < ?', (time.time()-86400,))
+            row=db.execute('SELECT used FROM workers WHERE digest=?',(digest,)).fetchone()
+            used=row[0] if row else 0
+            if count and limit>=0:
+                if not turn or used+count>limit:
+                    return None
+                used+=count
+                db.execute('INSERT OR REPLACE INTO workers VALUES (?,?,?)',(digest,used,time.time()))
+            return [used,limit]
 
     def dependency(self, *, tool_name=None,args=None,session_id=None,turn_id=None,**_):
-        if tool_name!='delegate_task' or not isinstance(args,dict) or args.get('action','spawn')!='spawn':
+        if tool_name!='delegate_task' or not isinstance(args,dict):
             return
-        tasks=args.get('tasks')
-        if not isinstance(tasks,list):
+        action=args.get('action') or 'spawn'
+        if action in ('list','stop','steer'):
             return
+        tasks=batch(args) or [args]
         for task in tasks:
             text=task.get('context') if isinstance(task,dict) else None
             if not isinstance(text,str) or not text.lstrip().startswith('[toolbox-after:'):
@@ -391,13 +431,19 @@ class Toolbox:
                 if not (marker and text.count('[toolbox-after:')==1 and item and turn_id==item['turn']
                         and marker[1] in item.get('receipts',())):
                     return {'action':'block','message':'Missing or stale Toolbox dependency. Verify locally.'}
+        if session_id:
+            try:
+                if self.read(session_id)[1]['workerLimit']>=0 and not self.reserve(session_id,turn_id,max(1,len(tasks))):
+                    return {'action':'block','message':'Toolbox worker limit reached or turn unknown. Continue locally.'}
+            except Exception:
+                return {'action':'block','message':'Toolbox could not verify worker budget. Continue locally.'}
 
     def receipt(self, *, tool_name=None,args=None,result=None,session_id=None,turn_id=None,status=None,**kw):
         if (tool_name!='delegate_task' or not isinstance(args,dict) or args.get('action','spawn')!='spawn'
                 or status not in ('ok','success') or not session_id or not turn_id):
             return
         data=payload(result)
-        if not completed(data,args.get('tasks')):
+        if not completed(data,batch(args)):
             return
         with self.lock:
             item=self.collab.get(session_id)
@@ -437,10 +483,53 @@ class Toolbox:
             if self.turns.get(sid) is item:
                 self.turns.pop(sid,None)
 
+    def brief(self,params,*,session_id=None,**_):
+        if not session_id or params not in ({},{'session_id':session_id}):
+            return DENIED
+        with self.lock:
+            key,cfg=self.read(session_id)
+            epoch=self.ctx.state.get('brief_'+key)
+            now=time.monotonic()
+            rows=[r for r in self.briefs.get(session_id,[]) if cfg['brief'] and r[0]>now and r[1]==epoch]
+            if not rows:
+                self.briefs.pop(session_id,None)
+                return DENIED
+            return dict(text='\n\n'.join(r[2] for r in rows),source=sum(r[3] for r in rows),count=len(rows),
+                        ttl=int(rows[0][0]-now))
+
+    def prepare_brief(self,sid,turn,user,reply):
+        row=self.collab.get(sid,{})
+        if not row.get('briefEpoch') or row['turn']!=turn:
+            return
+        epoch=row.pop('briefEpoch')
+        key,cfg=self.read(sid)
+        if not cfg['brief'] or epoch!=self.ctx.state.get('brief_'+key):
+            return
+        # Extract bounded passages. Never inject a handoff into a model request.
+        lines=list(dict.fromkeys(excerpt(reply,16000).splitlines()))
+        if not lines:
+            return
+        important=[s for s in lines if re.search(r'(?i)pending|next|blocked|failed|todo|待|未|失败|失敗|下一|残り|미완',s)]
+        chosen=list(dict.fromkeys([lines[0],*important[-2:],lines[-1]]))
+        goal=excerpt(user,200) if isinstance(user,str) else ''
+        text=('Q: '+goal+'\n' if goal else '')+'A: '+'\n'.join(s[:140]+('…' if len(s)>140 else '') for s in chosen)
+        if sid not in self.briefs and len(self.briefs)>=64:
+            self.briefs.pop(next(iter(self.briefs)))
+        rows=self.briefs.setdefault(sid,[])
+        rows.append((time.monotonic()+300,epoch,text,len(reply)+(len(user) if isinstance(user,str) else 0)))
+        del rows[:-4]
+        def prune():
+            with self.lock:
+                cached=self.briefs.get(sid,[])
+                while cached and cached[0][0]<=time.monotonic():
+                    cached.pop(0)
+        timer=threading.Timer(300,prune);timer.daemon=True;timer.start()
+
     def end(self, *, session_id='', turn_id=None, assistant_response=None, user_message=None, **_):
         if not isinstance(assistant_response,str) or not assistant_response.strip():
             return
         with self.lock:
+            self.prepare_brief(session_id,turn_id,user_message,assistant_response)
             item = self.turns.get(session_id)
             if not item or item['turn'] != turn_id or 'expires' in item:
                 return
@@ -571,7 +660,11 @@ class Toolbox:
             opinions=[]
             for task in routes:
                 try:
-                    answer,model=self.ask(task,ADVISOR,q+'\n\nObservations:\n'+facts,1200,sid,marker)
+                    prompt=ADVISOR
+                    if pair and cfg['roles']:
+                        prompt+=(' Researcher: map evidence gaps and propose a distinguishing experiment.'
+                                 if task==ROUTES['default'] else ' Reviewer: find the strongest counterexample and a release blocker if justified.')
+                    answer,model=self.ask(task,prompt,q+'\n\nObservations:\n'+facts,1200,sid,marker)
                     opinion=dict(answer=answer[:6000],model=model) if answer else None
                 except Exception:
                     opinion=None
@@ -595,6 +688,7 @@ def register(ctx):
     ctx.register_rpc('predict',box.predict)
     ctx.register_rpc('advise',box.advise)
     ctx.register_rpc('compare',box.compare)
+    ctx.register_rpc('brief',box.brief)
     ctx.register_rpc('collaboration',box.collaboration)
     ctx.register_hook('pre_llm_call',box.start)
     ctx.register_hook('post_llm_call',box.end)

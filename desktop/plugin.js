@@ -4,11 +4,22 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.1.0'}
+const release={version:'2.4.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  brief:['Local handoff notes','本地交接摘要','本機交接摘要','ローカル引き継ぎ','로컬 인수인계'],
+  briefInfo:['Keep filtered question and reply excerpts in memory for 5 minutes, up to four new turns. Review before copying. Not sent or used for model compression.','在内存保留开启后最多四轮问答摘录，每轮五分钟。复制前请核对，不自动发送或替换模型上下文。','在記憶體保留開啟後最多四輪問答摘錄，每輪五分鐘。複製前請核對，不自動傳送或取代模型上下文。','新しい最大4件の問答を各5分間メモリに保持。コピー前に確認してください。送信や履歴の置換はしません。','새 문답 최대 4개를 각각 5분간 메모리에 보관합니다. 복사 전 확인하세요. 전송하거나 기록을 대체하지 않습니다.'],
+  showBrief:['View notes','查看摘要','查看摘要','表示','보기'],
+  chars:['Characters','字符数','字元數','文字数','문자 수'],
+  ghost:['Ghost preview field','灰字预览框','灰字預覽框','ゴースト表示欄','회색 미리보기'],
+  ghostInfo:['Focus the Neo field above the composer. Tab inserts, Esc dismisses.','聚焦输入框上方的 Neo 预览框，Tab 填入，Esc 忽略。','聚焦輸入框上方的 Neo 預覽框，Tab 填入，Esc 忽略。','入力欄上の Neo を選択し、Tab で挿入、Esc で閉じます。','입력창 위 Neo를 선택하고 Tab으로 삽입하거나 Esc로 닫습니다.'],
+  roles:['Pair roles: A investigates, B reviews','双顾问分工：A 调查，B 复核','雙顧問分工：A 調查，B 複核','A が調査、B がレビュー','A 조사 · B 검토'],
+  workerLimit:['Worker slots per turn','每轮委派名额','每輪委派名額','ターンごとの委任枠','턴당 위임 한도'],
+  unrestricted:['No plugin limit','插件不限制','外掛不限制','制限なし','제한 없음'],
+  reserved:['Reserved','已预留','已預留','予約済み','예약됨'],
+  slotsHelp:['Counts delegate_task starts and continuations, including failed attempts. Zero blocks both.','按 delegate_task 新建和续跑的任务数计，失败也占名额。0 禁止两者。','按 delegate_task 新建與續跑的任務數計，失敗也佔名額。0 禁止兩者。','開始と再開を失敗分も含めて計上。0 で両方を禁止。','시작과 재개는 실패해도 차감됩니다. 0은 둘 다 차단합니다.'],
   platform:['Which checks are still missing on the other platform?','另一个平台还缺哪些验证？','另一個平台還缺哪些驗證？','別の環境で未確認の項目は？','다른 플랫폼에서 아직 확인하지 않은 항목은 무엇인가요?'],
   prStatus:['Check the PR review status','查一下 PR 审核进度','查一下 PR 審核進度','PR のレビュー状況を確認して','PR 검토 상태를 확인해 주세요'],
   regress:['Run the regression tests','跑一下回归测试','跑一下回歸測試','回帰テストを実行して','회귀 테스트를 실행해 주세요'],
@@ -270,6 +281,26 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         decisions['neo-next-prompt']===true && h('strong',null,t('legacy')),
         h('button',{style:control,disabled:saving,onClick:()=>setRun(n=>n+1)},t('retry'))))
   }
+  function Brief({sid,t}){
+    const [note,setNote]=useState(null),request=useRef(0)
+    useEffect(()=>()=>{request.current++},[])
+    useEffect(()=>{
+      if(!note?.text)return
+      const timer=setTimeout(()=>setNote(null),note.ttl*1000)
+      return ()=>clearTimeout(timer)
+    },[note])
+    async function show(){
+      if(!current(sid))return
+      const ticket=++request.current
+      try{
+        const r=await call(sid,'brief')
+        if(ticket===request.current&&current(sid)&&state.cfg?.brief)setNote(r?.ttl>0?r:{})
+      }catch{if(ticket===request.current)setNote({})}
+    }
+    return h('div',{style:stack},h('button',{style:control,onClick:show},t('showBrief')),
+      note&&(note.text?h('div',{style:stack},h('small',null,`${t('chars')} ${note.source} → ${Array.from(note.text).length}`),
+        h('textarea',{style:control,readOnly:true,rows:6,value:note.text,'aria-label':t('brief')})):h('small',null,t('waiting'))))
+  }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
     const [box,t]=useBox(),{sid,cfg,saving,error,notice}=box
@@ -280,13 +311,14 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       setCollab(null)
       if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error','dispatched','complete'].includes(r?.delegation))setCollab({...r,sid})}).catch(()=>{})
       return ()=>{active=false}
-    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute])
+    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
       h(Doctor,{t,sid,cfg,saving}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
+          typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
           toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
             h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
@@ -299,6 +331,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
                 if(!current(sid))return
                 reset(sid);update(notice?.status==='muted'?{notice:null}:{})
               }},t('resetFeedback'))))),
+        typeof cfg.brief==='boolean' && toggle('brief','briefInfo'),
+        cfg.brief && h(Brief,{sid,t,key:sid}),
         toggle('advisor'),cfg.advisor && h('div',{style:stack},
           cfg.advisorRoute && h('label',{style:stack},t('advisorRoute'),
             h('select',{style:menu,disabled:saving,value:cfg.advisorRoute,onChange:e=>save('advisorRoute',e.target.value)},
@@ -308,7 +342,13 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           cfg.consult && collab?.sid===sid && collab.consultation && h('small',{role:'status',style:muted},
             [t(collab.consultation==='failed'?'error':collab.consultation),collab.advisorModel,
               collab.check && t(collab.check==='evidence'?'verification':collab.check)].filter(Boolean).join(' · ')),
-          h(Advisor,{sid,t,key:sid+':'+cfg.advisorRoute})),
+          typeof cfg.roles==='boolean' && toggle('roles'),
+          h(Advisor,{sid,t,key:sid+':'+cfg.advisorRoute+':'+cfg.roles})),
+        Number.isInteger(cfg.workerLimit) && h('div',{style:stack},
+          h('label',null,t('workerLimit'),' ',h('select',{style:menu,value:cfg.workerLimit,disabled:saving,onChange:e=>save('workerLimit',Number(e.target.value))},
+            [-1,0,1,2,4,8].map(v=>h('option',{style:menu,key:v,value:v},v<0?t('unrestricted'):v)))),
+          h('small',{style:muted},t('slotsHelp')),
+          cfg.workerLimit>=0&&collab?.sid===sid&&collab.workers&&h('small',null,t('reserved'),' ',collab.workers.join(' / '))),
         h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
         toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
@@ -364,14 +404,23 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         if(!eligible())return
         if(draft!==''){update({notice:{status:'draft'},proposal:null});return}
         const inserted=await host.composer.insertText(sid,text,{mode:'inline'})
-        if(inserted)feedback(sid,proposal,true)
+        if(inserted && await host.composer.getDraft(sid)===text && eligible())feedback(sid,proposal,true)
         if(proposal===state.proposal)update(inserted?{proposal:null}:{notice:{status:'error'},proposal:null})
       }catch{if(proposal===state.proposal)update({notice:{status:'error'},proposal:null})}
       finally{inserting.current=false}
     }
+    function dismiss(){if(eligible()){feedback(sid,proposal,false);update({proposal:null})}}
+    function keys(e){
+      if(e.nativeEvent?.isComposing||e.keyCode===229||e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return
+      if(e.key!=='Tab'&&e.key!=='Escape')return
+      e.preventDefault();e.stopPropagation()
+      if(e.key==='Tab')accept();else dismiss()
+    }
     return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted,...(overlay?{...control,padding:'3px 9px',pointerEvents:'auto'}:{})}},
-      h('span',{style:{whiteSpace:'nowrap'}},proposal.sample?t('preview'):'Neo · '+(proposal.hint?'AI':t(origin(proposal)))),h('button',{onClick:accept,title:text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:1}},text),
-      h('button',{'aria-label':t('dismiss'),onClick:()=>{if(eligible()){feedback(sid,proposal,false);update({proposal:null})}},style:{padding:'2px 8px'}},'×'))
+      h('span',{style:{whiteSpace:'nowrap'}},proposal.sample?t('preview'):'Neo · '+(proposal.hint?'AI':t(origin(proposal)))),
+      cfg.ghost&&h('input',{readOnly:true,placeholder:text,'aria-label':'Neo · Tab / Esc',title:text,onKeyDown:keys,style:{minWidth:0,flex:1,background:'transparent',color:'inherit',textOverflow:'ellipsis'}}),
+      h('button',{onClick:accept,title:text,'aria-label':text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:cfg.ghost?'none':1}},cfg.ghost?'Tab ↹':text),
+      h('button',{'aria-label':t('dismiss'),onClick:dismiss,style:{padding:'2px 8px'}},'×'))
   }
   let timer,epoch=0
   async function turn(busy){

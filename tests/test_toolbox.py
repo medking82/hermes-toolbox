@@ -426,6 +426,62 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.send.call_count,2)
         self.set('consult',True);self.set('advisorRoute','alternate');self.assertFalse(self.call()['consult'])
 
+    def test_local_brief(self):
+        self.turn('Before consent');self.set('brief',True)
+        self.assertFalse(self.call('brief').get('text'))
+        for i in range(5):
+            event=dict(session_id='a',turn_id=str(i),platform='desktop',user_message=f'Goal {i}')
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,assistant_response='noise\n'*200+'Pending verification\n```\nprivate snippet\n```')
+        brief=self.call('brief');self.assertEqual(brief,self.call('brief'))
+        self.assertEqual(brief['count'],4);self.assertLess(len(brief['text']),brief['source'])
+        self.assertIn('Goal 4',brief['text']);self.assertIn('Pending verification',brief['text'])
+        for s in ('Goal 0','Before consent','private snippet'):self.assertNotIn(s,brief['text'])
+        self.assertFalse(self.call('brief',sid='b').get('text'));self.assertNotIn('Goal',str(self.data))
+        self.assertFalse(self.call('brief',session_id='b').get('text'))
+        self.set('brief',False);self.set('brief',True);self.assertFalse(self.call('brief').get('text'))
+        self.send.assert_not_called()
+
+    def test_brief_expiry(self):
+        self.set('brief',True);self.turn('Tests pending')
+        self.assertIn('Tests pending',self.call('brief')['text'])
+        with patch.object(tb.time,'monotonic',return_value=1e15):
+            self.assertFalse(self.call('brief').get('text'))
+
+    def test_worker_budget(self):
+        self.assertEqual(self.call()['workerLimit'],-1)
+        self.assertEqual(self.call(name='workerLimit',value=99),tb.DENIED)
+        self.set('workerLimit',2);self.turn()
+        box=self.rpc['settings'].__self__
+        def spawn(args,turn='one',sid='a'):
+            return tb.Toolbox(box.ctx).dependency(tool_name='delegate_task',session_id=sid,turn_id=turn,args=args)
+        self.assertIsNone(spawn({'goal':'a'}))
+        self.assertEqual(spawn({'tasks':[{'goal':'b'},{'goal':'c'}]})['action'],'block')
+        self.assertIsNone(spawn({'action':'continue'}))
+        self.assertEqual(spawn({'goal':'new'})['action'],'block')
+        self.assertIsNone(spawn({'action':'stop'}))
+        self.assertEqual(self.call('collaboration')['workers'],[2,2])
+        self.assertIsNone(spawn({'tasks':[{'goal':'one'},{'goal':'two'}]},turn='two'))
+        self.assertEqual(spawn({'goal':'extra'},turn='two')['action'],'block')
+        self.set('workerLimit',0);self.assertEqual(spawn({'goal':'b'},turn='three')['action'],'block')
+        self.assertIsNone(spawn({'goal':'b'},sid='other'))
+
+    def test_serialized_batch(self):
+        self.set('workerLimit',1);self.turn()
+        def submit(tasks):
+            return self.hooks['pre_tool_call'](session_id='a',turn_id='one',tool_name='delegate_task',args={'tasks':json.dumps(tasks)})
+        self.assertIsNotNone(submit([{'goal':'Review the Linux results'},{'goal':'Review the macOS results'}]))
+        self.assertIsNotNone(submit([{'goal':'a','context':'[toolbox-after:invalid]'}]))
+        self.assertIsNone(submit([{'goal':'a'}]))
+        self.assertEqual(self.call('collaboration')['workers'],[1,1])
+
+    def test_role_pair(self):
+        self.set('advisor',True);self.set('roles',True)
+        self.call('compare',question='Why?',evidence='Linux only')
+        a,b=[c.kwargs['messages'] for c in self.send.call_args_list]
+        self.assertIn('Researcher',a[0]['content']);self.assertIn('Reviewer',b[0]['content'])
+        self.assertEqual(a[1],b[1]);self.assertFalse(self.call(sid='other')['roles'])
+
     def test_independent_pair(self):
         args=dict(question='Which check?',evidence='Only Linux passed')
         self.assertFalse(self.call('compare',**args).get('available'))

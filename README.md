@@ -1,4 +1,4 @@
-# Hermes Toolbox · 2.1.0
+# Hermes Toolbox · 2.4.0
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
@@ -6,7 +6,7 @@ One community plugin for **Hermes Desktop 1.0.4 or later**. All features start o
 
 ## Get started
 
-1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.1.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.1.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.4.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.4.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
@@ -76,6 +76,15 @@ Classification uses current-message keywords and can miss restrictions. Short co
 **Desktop screenshot:** Neo and the advisor are on, while AI suggestions are off.
 
 ![English settings with independent controls](docs/toolbox.png)
+
+## Integrated controls in 2.4.0
+
+In **Settings → Plugins → Hermes Toolbox**, select an existing local chat. These controls are independent and opt-in.
+
+- **Pair roles** changes the two manual prompts: A investigates missing evidence, B looks for counterexamples. Neither gets tools or the other answer. This does not set native worker models.
+- **Worker slots per turn** limits new `delegate_task` jobs and continuations seen by the pre-tool hook. Zero blocks them. A batch reserves all its slots or none. Attempts that later fail still count. List, stop and steer stay available. Reservations are not completed jobs or a spending limit. Other tools, sessions and calls outside this hook are not covered. The local database stores a session/turn digest, count and time; records expire after 24 hours and are pruned on the next budget check.
+- **Local handoff notes** extracts short passages from up to four new question/reply pairs, favoring pending work. Click **View notes** to inspect and manually copy the result. Counts are characters, not tokens. Each excerpt expires after five minutes in plugin memory. Notes can omit constraints or include sensitive text. They are not automatically inserted, sent to a model or used to replace chat history. The existing Hermes compression engine stays in control.
+- **Ghost preview field** under Neo adds a read-only field above the composer, not inside the native editor. Focus the preview and press Tab to fill an empty draft, or Esc to dismiss. The normal suggestion button remains the default. Nothing is submitted automatically.
 
 ## What stays local?
 
