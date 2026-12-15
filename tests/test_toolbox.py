@@ -587,6 +587,37 @@ class Contract(unittest.TestCase):
             self.hooks['post_tool_call'](**event,tool_name='patch',status='ok',result='ok')
             self.assertTrue(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'review'}))
 
+    def test_strict_blocks_messages_to_running_workers(self):
+        self.set('strict',True)
+        gate=self.hooks['pre_tool_call']
+        for action in ('spawn','continue','steer','list','stop'):
+            blocked=gate(tool_name='delegate_task',session_id='a',turn_id='one',args=dict(action=action,message='private'))
+            self.assertEqual(bool(blocked),action not in ('list','stop'),action)
+
+    def test_restricted_followup_cross_registration(self):
+        box=self.rpc['settings'].__self__
+        for auto in (False,True):
+            sid=str(auto)
+            for name in ('neo','ai','delegate'):self.set(name,True,sid)
+            self.set('auto',auto,sid)
+            text='生产部署'+'x'*4100+'严禁外发'
+            box.start(session_id=sid,turn_id='first',user_message=text,platform='desktop')
+            other=tb.Toolbox(box.ctx)
+            for turn,history in [('next',[]),('last',[dict(role='user',content=text),dict(role='user',content='继续')]),('again',[])]:
+                event=dict(session_id=sid,turn_id=turn,user_message='继续处理' if turn=='again' else '继续',platform='desktop')
+                self.assertFalse(other.start(**event,conversation_history=history))
+                other.end(**event,assistant_response='Review failed.')
+                other.predict({},session_id=sid);self.send.assert_not_called()
+            other.start(session_id=sid,turn_id='new',user_message='Review deployment',platform='desktop')
+            dispatched=[]
+            for turn in ('first','next','last','again','new'):
+                for action in ('spawn','continue','steer'):
+                    if not tb.Toolbox(box.ctx).dependency(tool_name='delegate_task',session_id=sid,turn_id=turn,args=dict(action=action)):
+                        dispatched.append((turn,action))
+            self.assertEqual(dispatched,[('new',a) for a in ('spawn','continue','steer')])
+        box.start(session_id='off',turn_id='first',user_message='严禁外发')
+        self.assertIsNone(box.dependency(tool_name='delegate_task',session_id='off',turn_id='first',args={'goal':'review'}))
+
     def test_localization_is_not_local_only(self):
         self.set('adaptive',True);self.set('auto',True)
         event=dict(session_id='a',turn_id='loc',platform='desktop')

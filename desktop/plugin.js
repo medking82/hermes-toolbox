@@ -4,13 +4,13 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.0.0-dev.3'}
+const release={version:'3.0.0-dev.4'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
   strict:['Require verified same-account calls','仅允许已核实的同账号调用','僅允許已核實的同帳號呼叫','確認済み同一アカウントのみ','확인된 동일 계정만 허용'],
-  strictInfo:['The current SDK cannot attest the account. This turns off Toolbox AI and blocks native worker starts and continuations through this hook. It does not pin Hermes itself.','当前 SDK 无法证明账号一致。开启后关闭工具箱 AI，阻止经本钩子新建和续跑子任务，不锁定 Hermes 主请求。','目前 SDK 無法證明帳號一致。開啟後關閉工具箱 AI，阻止經此掛鉤建立及續跑子任務，不鎖定主請求。','確認不能のため AI と子タスク開始・再開を無効化。主要求は固定されません。','확인이 불가능해 AI와 하위 작업 시작 및 재개를 차단합니다. 주 요청은 고정하지 않습니다.'],
+  strictInfo:['The SDK cannot attest the account. Turns off Toolbox AI and blocks worker starts, continuations and messages through this hook. Does not pin Hermes itself.','当前 SDK 无法证明账号一致。关闭工具箱 AI，阻止经本钩子新建、续跑子任务和追加消息，不锁定 Hermes 主请求。','目前 SDK 無法證明帳號一致。關閉工具箱 AI，阻止經此掛鉤建立、續跑子任務和追加訊息，不鎖定主請求。','確認不能のため AI と子タスク開始・再開・追加指示を無効化。主要求は固定されません。','확인이 불가능해 AI와 하위 작업 시작, 재개 및 추가 메시지를 차단합니다. 주 요청은 고정하지 않습니다.'],
   moa:['Automatic paired MoA','自动双顾问 MoA','自動雙顧問 MoA','自動二者 MoA','자동 이중 MoA'],
   moaInfo:['Replaces category-only advice on risk matches. Sends the current message to both presets, then gives both opinions to the main model for synthesis. Two possible charges, even on blocked turns. Avoid sensitive chats.','命中风险时改为将当前消息原文发送给两个预设，两个意见交主模型综合。即使本轮被拦截也可能计费两次。敏感会话请勿开启。','命中風險時改將當前訊息原文傳給兩個預設，兩份意見交主模型綜合。即使被攔截也可能計費兩次。敏感對話請勿開啟。','該当時、分類の代わりに現在のメッセージを両方に送り、主モデルが統合します。拒否時も2回課金の可能性。機密情報は不可。','위험 감지 시 현재 메시지 원문을 두 설정으로 보내고 주 모델이 종합합니다. 차단되어도 두 번 과금될 수 있습니다. 민감한 대화에서는 끄세요.'],
   paired:['Two opinions returned','已返回两份意见','已回傳兩份意見','回答 2 件','의견 2개'],

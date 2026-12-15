@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.0.0-dev.3
+# Hermes Toolbox · 3.0.0-dev.4
 
 Development branch, not a Marketplace release. The latest published package is still 2.4.0.
 
@@ -46,7 +46,11 @@ The main agent still decides whether to call `delegate_task`. Each task must spe
 
 ### Subscription safeguards and limits
 
-**Require verified same-account calls** is an opt-in refusal policy, not a login or a pin. Hermes 1.0.4 does not attest which subscription handled the main request. Enabling this policy therefore disables Toolbox AI (including manual advice and MoA) and blocks `delegate_task` starts and continuations observed by this hook. It cannot cancel an in-flight request, constrain other plugins or control the main model. Turning it off does not restore prior AI consent.
+**Require verified same-account calls** is an opt-in refusal policy, not a login or a pin. Hermes 1.0.4 does not attest which subscription handled the main request. Enabling this policy disables Toolbox AI (including manual advice and MoA) and blocks `delegate_task` starts, continuations and steering messages observed by this hook. It cannot cancel an in-flight request, constrain other plugins or control the main model. Turning it off does not restore prior AI consent.
+
+With Neo AI, automatic consultation or worker controls active, a short follow-up such as “continue” checks the last 20 history rows locally for a preceding user request, even with Auto off. The local-only check examines that entire request, not just the first 4,000 characters used for risk hints. If the source is missing or non-text, Toolbox skips automatic sharing. This check does not send the prior request to an advisor. A new substantive request is assessed separately.
+
+With delegation guidance, Auto, adaptive limits, scope checks or a fixed worker limit enabled, a recognized local-only turn also blocks starts, continuations and steering through this hook. Registrations share a session/turn digest and timestamp, not message content. These markers expire after 24 hours and are pruned on the next check. List and stop remain available.
 
 **Check session plan limits** asks Hermes for `session.account_usage` on click. Hermes may contact signed-in providers. Toolbox shows percentage lines reported for the session route, not the separate Nous block. The view is transient (60 seconds), may reflect cached data and is not a verified billing identity or a guarantee of available quota. It never selects another account or automatically authorizes inference.
 
@@ -118,7 +122,7 @@ Classification uses current-message keywords and can miss restrictions. Short co
 In **Settings → Plugins → Hermes Toolbox**, select an existing local chat. These controls are independent and opt-in.
 
 - **Pair roles** changes the two manual prompts: A investigates missing evidence, B looks for counterexamples. Neither gets tools or the other answer. This does not set native worker models.
-- **Worker slots per turn** limits new `delegate_task` jobs and continuations seen by the pre-tool hook. Zero blocks them. A batch reserves all its slots or none. Attempts that later fail still count. List, stop and steer stay available. Reservations are not completed jobs or a spending limit. Other tools, sessions and calls outside this hook are not covered. The local database stores a session/turn digest, count and time; records expire after 24 hours and are pruned on the next budget check.
+- **Worker slots per turn** limits new `delegate_task` jobs and continuations seen by the pre-tool hook. Zero blocks them. A batch reserves all its slots or none. Attempts that later fail still count. List, stop and steer do not consume slots. Reservations are not completed jobs or a spending limit. Other tools, sessions and calls outside this hook are not covered. The local database stores a session/turn digest, count and time; records expire after 24 hours and are pruned on the next budget check.
 - **Local handoff notes** extracts short passages from up to four new question/reply pairs, favoring pending work. Click **View notes** to inspect and manually copy the result. Counts are characters, not tokens. Each excerpt expires after five minutes in plugin memory. Notes can omit constraints or include sensitive text. They are not automatically inserted, sent to a model or used to replace chat history. The existing Hermes compression engine stays in control.
 - **Ghost preview field** under Neo adds a read-only field above the composer, not inside the native editor. Focus the preview and press Tab to fill an empty draft, or Esc to dismiss. The normal suggestion button remains the default. Nothing is submitted automatically.
 
