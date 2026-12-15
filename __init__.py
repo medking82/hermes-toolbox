@@ -33,6 +33,13 @@ REVIEW = ('Choose the most useful independent check for the given task category.
 
 LOCAL_WORK = re.compile(r'(?i)\b(?:offline|local only|locally only|keep (?:it|this) local|confidential|internal only|do not share)\b|保密|机密|機密|外传|外傳|外发|外發|本地(?!化)|本機|本机|离线|離線|社外秘|비공개')
 
+def restricted_text(text):
+    if not isinstance(text,str):
+        return text is not None
+    normalized=re.sub(r'[\u200b-\u200f\u2060\ufeff]','',text)
+    normalized=re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])','',normalized)
+    return bool(NO_TEAM.search(normalized) or LOCAL_WORK.search(normalized))
+
 def category(text):
     if not isinstance(text,str) or len(text)>4000 or LOCAL_ONLY.search(text) or NO_TEAM.search(text) or PRIVATE.search(text):
         return None
@@ -312,7 +319,9 @@ class Toolbox:
                     self.collab.pop(sid,None)
                 if not cfg['consult']:
                     cfg.update(incident=False,checkCache=False,moa=False)
-                if name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa'):
+                if name in ('neo','ai','recent','budget','reuse','strict'):
+                    self.ctx.state.set('neo_consent_'+key,secrets.token_hex(12))
+                if name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles'):
                     self.checks.pop(sid,None)
                     self.ctx.state.set('consent_'+key,secrets.token_hex(12))
                     self.pending.pop(sid,None)
@@ -335,12 +344,17 @@ class Toolbox:
             return dict(available=True,toolbox_version=VERSION,**cfg)
 
     @contextmanager
-    def handoff(self):
+    def state_transaction(self):
         # The draft RPC and first pre-call hook can run in different registrations.
         root = Path(self.ctx.state.data_dir)
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / 'handoff.sqlite3', timeout=1)) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            yield db
+
+    @contextmanager
+    def handoff(self):
+        with self.state_transaction() as db:
             db.execute('CREATE TABLE IF NOT EXISTS drafts (digest TEXT PRIMARY KEY, created REAL, switches TEXT)')
             now = time.time()
             db.execute('DELETE FROM drafts WHERE created <= ? OR created > ?', (now-120,now))
@@ -391,7 +405,11 @@ class Toolbox:
                 return ''
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
-            key, cfg = self.read(session_id)
+            # Read both consent generations with the switches, never across a settings write.
+            with self.state_transaction():
+                key, cfg = self.read(session_id)
+                neo_epoch=self.ctx.state.get('neo_consent_'+key)
+                advisor_epoch=self.ctx.state.get('consent_'+key)
             risk = False
             text = _.get('user_message')
             if cfg['auto'] and isinstance(text,str):
@@ -407,8 +425,7 @@ class Toolbox:
                                     text = candidate[:4000]
                                     break
                 risk = bool(RISK.search(text[:4000]) or COMPLEX.search(text[:4000]))
-            denied = any(NO_TEAM.search(v) or LOCAL_WORK.search(v)
-                         for v in (text,_.get('user_message')) if isinstance(v,str))
+            denied = restricted_text(text) or restricted_text(_.get('user_message'))
             guide = not denied and not cfg['strict'] and (cfg['delegate'] or risk)
             if len(self.collab)>=64 and session_id not in self.collab:
                 self.collab.pop(next(iter(self.collab)))
@@ -416,13 +433,13 @@ class Toolbox:
             if cfg['neo']:
                 if len(self.turns)>=64:
                     self.turns.pop(next(iter(self.turns)))
-                self.turns[session_id] = dict(turn=turn_id)
+                self.turns[session_id] = dict(turn=turn_id,local=denied,epoch=neo_epoch)
             topic = category(_.get('user_message')) if (cfg['consult'] and not denied and
                     _.get('platform')=='desktop' and not _.get('parent_session_id') and
                     not self.ctx.in_delegated_child(include_subprocesses=True)) else None
             row=self.collab[session_id]
             if cfg['consult']:
-                row['epoch']=self.ctx.state.get('consent_'+key)
+                row['epoch']=advisor_epoch
                 msg=_.get('user_message')
                 if (cfg['incident'] and not denied and isinstance(msg,str) and msg.strip() and len(msg)<=4000
                         and not LOCAL_ONLY.search(msg) and not PRIVATE.search(msg) and not CONTINUE.fullmatch(msg)
@@ -741,12 +758,13 @@ class Toolbox:
             item = self.turns.get(session_id)
             if not item or item['turn'] != turn_id or 'expires' in item:
                 return
-            _, cfg = self.read(session_id)
-            if not cfg['neo']:
+            key, cfg = self.read(session_id)
+            if not cfg['neo'] or item['epoch']!=self.ctx.state.get('neo_consent_'+key):
                 return
             intent = next_intent(assistant_response)
+            allowed=cfg['ai'] and not item['local'] and not restricted_text(user_message)
             item.update(expires=time.monotonic()+300,intent=intent,
-                        text=excerpt(assistant_response,cfg['budget']) if cfg['ai'] else '')
+                        text=excerpt(assistant_response,cfg['budget']) if allowed else '')
             # Only completed turns since explicit consent; never replay arbitrary hook history.
             if cfg['ai'] and cfg['recent'] and item['text']:
                 user = excerpt(user_message,cfg['budget']//2)
@@ -754,7 +772,7 @@ class Toolbox:
                     if len(self.recent)>=64 and session_id not in self.recent:
                         self.recent.pop(next(iter(self.recent)))
                     pairs = self.recent.setdefault(session_id,[])
-                    pairs.append((item['expires'],user,item['text']))
+                    pairs.append((item['expires'],user,item['text'],item['epoch']))
                     del pairs[:-4]
                     item['paired'] = True
             # The timer holds a turn identifier, not a detached excerpt or model output.
@@ -777,15 +795,16 @@ class Toolbox:
         # Never hold the global lock across network I/O.
         with self.gate(sid):
             with self.lock:
-                cfg = self.read(sid)[1]
+                key,cfg = self.read(sid)
                 if task == 'toolbox_neo':
                     if not (cfg['neo'] and cfg['ai'] and self.turns.get(sid) is marker
+                            and not marker['local'] and marker['epoch']==self.ctx.state.get('neo_consent_'+key)
                             and time.monotonic() < marker['expires']):
                         return '', None
                     # Build only after obtaining the dispatch gate. Cleanup timers may be late.
                     if cfg['recent'] and marker.get('paired'):
                         now = time.monotonic()
-                        pairs = [p for p in self.recent.get(sid,[]) if p[0]>now]
+                        pairs = [p[:3] for p in self.recent.get(sid,[]) if p[0]>now and p[3]==marker['epoch']]
                         if pairs and pairs[-1][0]==marker['expires']:
                             context = dialogue(pairs,cfg['budget'])
                             if time.monotonic()<pairs[0][0]:
@@ -798,9 +817,9 @@ class Toolbox:
                             or marker['epoch']!=self.ctx.state.get('consent_'+self.read(sid)[0])):
                         return '',None
                 elif (not cfg['advisor'] or self.pending.get(sid) is not marker
-                      or (task!=ROUTES[cfg['advisorRoute']] and not (isinstance(marker,tuple) and task in marker))
-                      or (prompt==REVIEW and (not cfg['consult'] or marker.get('epoch')!=
-                          self.ctx.state.get('consent_'+self.read(sid)[0])))):
+                      or marker['epoch']!=self.ctx.state.get('consent_'+key)
+                      or (task!=ROUTES[cfg['advisorRoute']] and task not in marker.get('routes',()))
+                      or (prompt==REVIEW and not cfg['consult'])):
                     return '', None
             result = self.ctx.llm.complete(task=task, purpose=task, max_tokens=limit, timeout=6 if prompt==REVIEW or isinstance(marker,dict) and marker.get("pair") else 14,
                 messages=[{'role':'system','content':prompt},{'role':'user','content':text}])
@@ -814,9 +833,10 @@ class Toolbox:
         if not sid or params not in ({},{'session_id':sid}):
             return DENIED
         with self.lock:
-            _, cfg = self.read(sid)
+            key, cfg = self.read(sid)
             item = self.turns.get(sid)
-            if not cfg['neo'] or not item or 'expires' not in item or time.monotonic()>=item['expires']:
+            if (not cfg['neo'] or not item or 'expires' not in item or time.monotonic()>=item['expires']
+                    or item['epoch']!=self.ctx.state.get('neo_consent_'+key)):
                 return {'status':'waiting'}
             if item.get('result'):
                 return dict(item['result'],cached=True)
@@ -844,7 +864,8 @@ class Toolbox:
         except Exception:
             response['status']='unavailable'
         with self.lock:
-            if self.turns.get(sid) is not item or time.monotonic()>=item['expires']:
+            if (self.turns.get(sid) is not item or time.monotonic()>=item['expires']
+                    or item['epoch']!=self.ctx.state.get('neo_consent_'+key)):
                 return DENIED
             response['ms']=round(1000*(time.monotonic()-start))
             if cfg['reuse']:
@@ -864,12 +885,12 @@ class Toolbox:
         q, facts = params['question'], params['evidence']
         if not all(isinstance(s,str) and s.strip() and len(s)<=2048 for s in (q,facts)):
             return DENIED
-        with self.lock:
-            cfg=self.read(sid)[1]
+        with self.lock, self.state_transaction():
+            key,cfg=self.read(sid)
             if not cfg['advisor'] or sid in self.pending:
                 return DENIED
             routes=tuple(ROUTES.values()) if pair else (ROUTES[cfg['advisorRoute']],)
-            marker=self.pending[sid]=routes if pair else object()
+            marker=self.pending[sid]=dict(routes=routes,epoch=self.ctx.state.get('consent_'+key))
         try:
             opinions=[]
             for task in routes:
@@ -883,7 +904,8 @@ class Toolbox:
                 except Exception:
                     opinion=None
                 with self.lock:
-                    if self.pending.get(sid) is not marker or not self.read(sid)[1]['advisor']:
+                    if (self.pending.get(sid) is not marker or not self.read(sid)[1]['advisor']
+                            or marker['epoch']!=self.ctx.state.get('consent_'+key)):
                         return DENIED
                 opinions.append(opinion)
             return {'opinions':opinions} if pair else (opinions[0] or DENIED)

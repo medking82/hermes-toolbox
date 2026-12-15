@@ -401,6 +401,58 @@ class Contract(unittest.TestCase):
         self.set('neo',False);self.assertNotIn('hint',self.call('predict'))
         self.assertFalse(self.call()['ai'])
 
+    def test_no_export_also_excludes_neo_history(self):
+        for name in ('neo','ai','recent','advisor','consult'):
+            self.set(name,True)
+        self.assertTrue(self.call(name='incident',value=True,expectedRoute='default')['incident'])
+        for i,text in enumerate(('严禁外发，仅分析生产部署','严 禁 外 发，仅分析生产部署','严禁外\u200b发，仅分析生产部署')):
+            event=dict(session_id='a',turn_id=str(i),platform='desktop',user_message=text)
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,assistant_response='Private fixture failed.')
+            self.call('predict')
+            self.send.assert_not_called()
+        self.turn(turn='new');self.call('predict');self.send.assert_called_once()
+        self.assertNotIn('Private fixture',str(self.send.call_args))
+
+    def test_remote_reconsent_excludes_cached_neo_and_history(self):
+        for name in ('neo','ai','recent'):self.set(name,True)
+        other=tb.Toolbox(self.rpc['settings'].__self__.ctx)
+        def complete(text):
+            event=dict(session_id='a',turn_id=text,user_message=text,platform='desktop')
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,assistant_response='Tests failed for '+text)
+            return self.call('predict')
+        self.assertIn('hint',complete('previous-generation'))
+        for name,value in [('strict',True),('strict',False),('ai',True),('recent',True)]:
+            self.assertEqual(other.settings(dict(name=name,value=value),session_id='a')[name],value)
+        self.assertNotIn('hint',self.call('predict'))
+        self.assertIn('hint',complete('new-generation'))
+        self.assertNotIn('previous-generation',str(self.send.call_args))
+        self.assertIn('new-generation',str(self.send.call_args))
+
+    def test_reconsent_does_not_revive_pending_requests(self):
+        box=self.rpc['settings'].__self__;other=tb.Toolbox(box.ctx)
+        original=box.ask
+        for kind in ('advise','compare','predict','automatic'):
+            with self.subTest(kind=kind):
+                for name in ('neo','ai','recent','advisor','consult'):
+                    self.set(name,True)
+                def pause(*args):
+                    for name,value in [('strict',True),('strict',False),('advisor',True),('consult',True),('ai',True),('recent',True)]:
+                        params=dict(name=name,value=value)
+                        if name=='consult':params['expectedRoute']='default'
+                        self.assertEqual(other.settings(params,session_id='a')[name],value)
+                    return original(*args)
+                self.send.reset_mock()
+                with patch.object(box,'ask',side_effect=pause) as paused:
+                    if kind=='predict':
+                        self.turn(turn=kind);self.call('predict')
+                    elif kind=='automatic':
+                        self.hooks['pre_llm_call'](session_id='a',turn_id=kind,platform='desktop',user_message='Review deployment')
+                    else:self.call(kind,question='Review?',evidence='old')
+                self.assertTrue(paused.called);self.send.assert_not_called()
+                self.call('advise',question='Review?',evidence='new');self.send.assert_called_once()
+
     def test_race(self):
         self.set('neo',True);self.set('ai',True);self.turn()
         entered,finish=threading.Event(),threading.Event()
