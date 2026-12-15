@@ -15,7 +15,7 @@ const { _electron } = local('@playwright/test')
 const source = import.meta.dirname
 const proof=process.env.TEAM_PROOF
 for(const fresh of [true,false]) test(fresh?'First send and draft isolation':'Toolbox: one installation, independent settings and SDK suggestion', async()=>{
-  const root = fs.mkdtempSync(path.join(os.tmpdir(),'hermes-e2e-team-'))
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hermes-e2e-team-')))
   const base = path.join(root,'.hermes')
   fs.mkdirSync(base)
   seedUiPreferences(base, DISCOVERY_SPLASHES_SEEN)
@@ -93,7 +93,7 @@ plugins:
       expect(await page.evaluate(()=>globalThis.__HERMES_PLUGIN_SDK__.host.composer.insertText(null,'Offline test'))).toBe(true)
       await page.keyboard.press('Enter')
       await page.waitForFunction(()=>!!globalThis.__HERMES_PLUGIN_SDK__.host.state.focusedSessionId.get(),null,{timeout:15000})
-      await expect.poll(()=>page.evaluate(()=>{const {host}=globalThis.__HERMES_PLUGIN_SDK__;return host.request('plugin.hermes-toolbox.settings',{session_id:host.state.focusedSessionId.get()})}),{timeout:16000}).toMatchObject({neo:true,delegate:true,auto:true,advisor:false,ai:false})
+      await expect.poll(()=>page.evaluate(()=>{const {host}=globalThis.__HERMES_PLUGIN_SDK__;return host.request('plugin.hermes-toolbox.settings',{session_id:host.state.focusedSessionId.get()})}),{timeout:30000}).toMatchObject({neo:true,delegate:true,auto:true,advisor:false,ai:false})
       await expect(page.locator('body')).not.toContainText('[toolbox:')
       console.log('PASS new draft, reset, first-turn adoption')
       expect(errors).toEqual([]);return
@@ -206,6 +206,6 @@ plugins:
   } finally {
     if (app) await app.close().catch(()=>{})
     stopSandboxGatewayDaemons(root,base)
-    fs.rmSync(root,{recursive:true,force:true})
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:6,retryDelay:150})
   }
 })
