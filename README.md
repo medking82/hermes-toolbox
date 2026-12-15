@@ -1,12 +1,12 @@
-# Hermes Toolbox · 2.0.0
+# Hermes Toolbox · 2.1.0
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
-One community plugin for **Hermes Desktop 1.0.4 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. Version 2.0 supports the local default profile only.
+One community plugin for **Hermes Desktop 1.0.4 or later**. All features start off. Only the local default profile is supported.
 
 ## Get started
 
-1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.0.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.0.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.1.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.1.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
@@ -14,7 +14,7 @@ One community plugin for **Hermes Desktop 1.0.4 or later**. Get a follow-up sugg
 
 ![Desktop screenshot: Collaboration controls before the first message](docs/first.png)
 
-Open **Collaboration** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. The advisor does not run automatically. Guidance does not route models or enable new tools. AI suggestions require a separate opt-in after the chat exists.
+Open **Collaboration** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. Guidance does not route models or enable new tools. AI suggestions and automatic consultations each require separate consent after the chat exists.
 
 **Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Toolbox does not itself dispatch a worker, change a route or enable tools.
 
@@ -54,7 +54,17 @@ Enable **Independent advisor** and enter a neutral question and observations. Fo
 >
 > **Observations:** A fresh profile loads the page. An existing profile receives a 404 for an older script name.
 
-Click **Ask advisor** to send those two fields to the `toolbox_advisor` auxiliary model. It does not receive the full transcript. Avoid sensitive information. This is a manual consultation, not automatic multi-agent review.
+Click **Ask advisor** to send those two fields to the selected auxiliary model. It does not receive the full transcript. Avoid sensitive information.
+
+**Ask A and B separately** sends the same question and evidence to both presets in sequence. The second request does not include the first answer. Review each answer separately. Either call may fail or incur charges. Presets can resolve to the same model. Toolbox does not send these replies to the main chat.
+
+### Conditional auto-consult
+
+In Hermes auxiliary model settings, configure **Toolbox · Advisor** (`toolbox_advisor`) and **Toolbox · Advisor B** (`toolbox_advisor_alt`). Select a preset per chat under **Independent advisor**. Single requests and automatic checks use that preset. Switching presets or disabling the advisor clears automatic consent. Editing the underlying Hermes model assignment does not reset the switch. Check your provider and billing settings first.
+
+Turn on **Conditional auto-consult** separately from local Auto guidance. On a matching Desktop turn, Toolbox sends a fixed checklist and a broad category, not your message, history or tool results. The advisor selects one check: recovery, permissions, invariants, concurrency or evidence. Only the corresponding fixed suggestion goes to the main model. It is not an authorization, a worker dispatch or a review of your actual files. Unrecognized answers and failures add nothing.
+
+Classification uses current-message keywords and can miss restrictions. Short continuations do not inherit consultation. For private work, leave this off. A request can incur charges and add latency even if another plugin later blocks the turn. To suppress repeats, the plugin stores a hash of the session and turn IDs and a timestamp in the local handoff database. Entries older than 24 hours are pruned on the next consultation.
 
 ## Choose features independently
 

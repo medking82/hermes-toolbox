@@ -4,13 +4,39 @@ import json
 import re
 import secrets
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import threading
 import time
 import unicodedata
 
-DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True)
-VERSION = '2.0.0'
+DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True,
+                consult=False, advisorRoute='default')
+VERSION = '2.1.0'
+ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
+LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
+CHECKS = {
+    'rollback':'Check rollback feasibility and verify recovery on an isolated copy before any change.',
+    'permissions':'Check least privilege and confirm the authorized scope before taking action.',
+    'invariants':'Identify invariants and test a counterexample against the original behavior.',
+    'concurrency':'Test simultaneous operations and cancellation for stale or duplicated effects.',
+    'evidence':'Verify the original acceptance criteria with an independent observable result.',
+}
+REVIEW = ('Choose the most useful independent check for the given task category. Return exactly one key: '
+          + json.dumps(CHECKS))
+
+
+def category(text):
+    if not isinstance(text,str) or len(text)>4000 or LOCAL_ONLY.search(text) or NO_TEAM.search(text) or PRIVATE.search(text):
+        return None
+    if re.search(r'(?i)\b(?:database|migration|deploy(?:ment)?|production)\b|数据库|資料庫|迁移|遷移|部署|生产|生產',text):
+        return 'deployment or data migration'
+    if re.search(r'(?i)\bconcurren\w*|并发|併發',text):
+        return 'concurrency'
+    if COMPLEX.search(text):
+        return 'structural code change'
+    if RISK.search(text):
+        return 'sensitive operation or regression'
+    return None
 COMPLEX = re.compile(r'(?i)\b(?:refactor\w*|cross-module|state machine|rewrite|porting)\b|重构|重構|跨模块|跨模組|移植|状态机|狀態機|リファクタ|리팩터링')
 NO_TEAM = re.compile(r'(?i)(?:禁止|不要|不用|不得|请勿|請勿|别|別)(?:自动|自動|使用|调用|調用|再|任何|其他|\s)*(?:委派|委托|委託|协作|協作|子代理|派发|派發)|\b(?:no|do not|don.t|never)\s+(?:(?:use|any|auto|automatic|automatically|call)\s+)*(?:sub[- ]?agents?|delegat\w*|delegate_task)\b|\bwork locally\b')
 
@@ -162,16 +188,26 @@ class Toolbox:
                   for name, default in DEFAULTS.items()}
         if values['budget'] not in (512, 1024, 2048):
             values['budget'] = 512
+        if values['advisorRoute'] not in ROUTES:
+            values.update(advisorRoute='default',consult=False)
+        if not values['advisor']:
+            values['consult']=False
         return key, values
 
     def settings(self, params, *, session_id=None, **_):
         sid = session_id
         if not sid or params.get('session_id',sid) != sid:
             return DENIED
-        with self.gate(sid), self.lock:
+        # Registrations share the state file but not Python locks. Serialize
+        # read-modify-write with first-turn adoption, never with network I/O.
+        writing = set(params)-{'session_id'}
+        with self.gate(sid), self.lock, (self.handoff() if writing else nullcontext()):
             key, cfg = self.read(sid)
-            if set(params)-{'session_id'}:
-                if set(params)-{'session_id'} != {'name','value'}:
+            if writing:
+                enabling = params.get('name')=='consult' and params.get('value') is True
+                if enabling and params.get('expectedRoute')!=cfg['advisorRoute']:
+                    return DENIED
+                if writing != ({'name','value','expectedRoute'} if enabling else {'name','value'}):
                     return DENIED
                 name, value = params['name'], params['value']
                 if not isinstance(name,str) or name not in cfg or type(value) is not type(cfg[name]):
@@ -182,6 +218,12 @@ class Toolbox:
                     return DENIED
                 if name == 'recent' and value and not cfg['ai']:
                     return DENIED
+                if name=='advisorRoute' and value not in ROUTES:
+                    return DENIED
+                if name=='consult' and value and not cfg['advisor']:
+                    return DENIED
+                if name=='advisorRoute' or (name=='advisor' and not value):
+                    cfg['consult']=False
                 cfg[name] = value
                 if not cfg['neo']:
                     cfg['ai'] = False
@@ -193,7 +235,7 @@ class Toolbox:
                 if name in ('neo','ai','recent','budget','reuse'):
                     self.turns.pop(sid,None)
                     self.recent.pop(sid,None)
-                if name == 'advisor':
+                if name in ('advisor','advisorRoute','consult'):
                     self.pending.pop(sid,None)
                 _, cfg = self.read(sid)
             return dict(available=True,toolbox_version=VERSION,**cfg)
@@ -237,19 +279,22 @@ class Toolbox:
         with self.handoff() as db:
             item = db.execute('SELECT switches FROM drafts WHERE digest=?',(digest,)).fetchone()
             db.execute('DELETE FROM drafts WHERE digest=?',(digest,))
-        if first is True and item:
-            values = json.loads(item[0])
-            if not isinstance(values,dict) or any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items()):
-                return
-            key,cfg = self.read(sid)
-            if not self.ctx.state.get(key,{}):
-                self.ctx.state.set(key,{**cfg,**values})
+            if first is True and item:
+                values = json.loads(item[0])
+                if not isinstance(values,dict) or any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items()):
+                    return
+                key,cfg = self.read(sid)
+                if not self.ctx.state.get(key,{}):
+                    self.ctx.state.set(key,{**cfg,**values})
 
     def start(self, *, session_id='', turn_id=None, **_):
         if not session_id or not turn_id:
             return ''
         with self.lock:
             self.adopt(session_id, _.get('conversation_history'), _.get('is_first_turn'))
+            previous=self.collab.get(session_id)
+            if previous and previous['turn']==turn_id and previous.get('consultation'):
+                return ''
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
             key, cfg = self.read(session_id)
@@ -277,21 +322,58 @@ class Toolbox:
                 if len(self.turns)>=64:
                     self.turns.pop(next(iter(self.turns)))
                 self.turns[session_id] = dict(turn=turn_id)
+            topic = category(_.get('user_message')) if (cfg['consult'] and not denied and
+                    _.get('platform')=='desktop' and not _.get('parent_session_id') and
+                    not self.ctx.in_delegated_child(include_subprocesses=True)) else None
+            row=self.collab[session_id]
+            if topic:
+                row['consultation']='pending'
+                self.pending[session_id]=row
+        advice = self.consult_once(session_id,turn_id,topic,row,cfg['advisorRoute']) if topic else ''
         if guide:
-            return ('Only when the user permits delegation and delegate_task is available, use it for '
+            return advice + ('Only when the user permits delegation and delegate_task is available, use it for '
                     'independent work with disjoint ownership. Keep simple work local. Respect the '
                     'selected model and user limits. Assign explicit deliverables and boundaries; '
                     'independently review consequential assumptions and verify the result against the original request. '
                     'For dependent tasks, verify prior evidence locally first, then start task context with '
                     '[toolbox-after:ID] using the current turn’s toolbox_receipt. Without a receipt keep dependent work local.')
-        return ''
+        return advice
+
+    def consult_once(self,sid,turn,topic,row,route):
+        # No user text, history or tool results cross this boundary. Only a known
+        # checklist entry may be returned to the parent, never free-form instructions.
+        try:
+            digest=hashlib.sha256(json.dumps([sid,turn]).encode()).hexdigest()
+            with self.handoff() as db:
+                db.execute('CREATE TABLE IF NOT EXISTS consultations (digest TEXT PRIMARY KEY, created REAL)')
+                db.execute('DELETE FROM consultations WHERE created < ?', (time.time()-86400,))
+                if not db.execute('INSERT OR IGNORE INTO consultations VALUES (?,?)',(digest,time.time())).rowcount:
+                    row['consultation']='duplicate'
+                    return ''
+            answer,model=self.ask(ROUTES[route],REVIEW,topic,48,sid,row)
+            with self.lock:
+                if self.pending.get(sid) is not row or self.collab.get(sid) is not row or not self.read(sid)[1]['consult']:
+                    row['consultation']='cancelled'
+                    return ''
+                if answer not in CHECKS:
+                    row['consultation']='invalid'
+                    return ''
+                row.update(consultation='received',advisorModel=model,check=answer)
+                return 'Independent advisor suggestion (not authorization): '+CHECKS[answer]+'\n'
+        except Exception:
+            row['consultation']='failed'
+            return ''
+        finally:
+            with self.lock:
+                if self.pending.get(sid) is row:
+                    self.pending.pop(sid,None)
 
     def collaboration(self, params, *, session_id=None, **_):
         if not session_id or params not in ({},{'session_id':session_id}):
             return DENIED
         with self.lock:
             item = self.collab.get(session_id)
-            return {k:v for k,v in item.items() if k in ('guidance','delegation','models','ms')} if item else {'guidance':'unknown','delegation':'unobserved'}
+            return {k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check')} if item else {'guidance':'unknown','delegation':'unobserved'}
 
     def dependency(self, *, tool_name=None,args=None,session_id=None,turn_id=None,**_):
         if tool_name!='delegate_task' or not isinstance(args,dict) or args.get('action','spawn')!='spawn':
@@ -413,9 +495,11 @@ class Toolbox:
                                 text = context or text
                     if time.monotonic()>=marker['expires']:
                         return '', None
-                elif not cfg['advisor'] or self.pending.get(sid) is not marker:
+                elif (not cfg['advisor'] or self.pending.get(sid) is not marker
+                      or (task!=ROUTES[cfg['advisorRoute']] and not (isinstance(marker,tuple) and task in marker))
+                      or (prompt==REVIEW and not cfg['consult'])):
                     return '', None
-            result = self.ctx.llm.complete(task=task, purpose=task, max_tokens=limit, timeout=14,
+            result = self.ctx.llm.complete(task=task, purpose=task, max_tokens=limit, timeout=6 if prompt==REVIEW else 14,
                 messages=[{'role':'system','content':prompt},{'role':'user','content':text}])
         answer=(result.text or '').strip()
         if task=='toolbox_neo' and answer and answer.upper()!='NONE' and answer.casefold() in text.casefold():
@@ -465,6 +549,12 @@ class Toolbox:
             return response
 
     def advise(self, params, *, session_id=None, **_):
+        return self.manual(params,session_id,False)
+
+    def compare(self, params, *, session_id=None, **_):
+        return self.manual(params,session_id,True)
+
+    def manual(self,params,session_id,pair):
         sid=session_id
         if not sid or params.get('session_id',sid)!=sid or set(params)-{'session_id'}!={'question','evidence'}:
             return DENIED
@@ -472,17 +562,24 @@ class Toolbox:
         if not all(isinstance(s,str) and s.strip() and len(s)<=2048 for s in (q,facts)):
             return DENIED
         with self.lock:
-            if not self.read(sid)[1]['advisor'] or sid in self.pending:
+            cfg=self.read(sid)[1]
+            if not cfg['advisor'] or sid in self.pending:
                 return DENIED
-            marker=self.pending[sid]=object()
+            routes=tuple(ROUTES.values()) if pair else (ROUTES[cfg['advisorRoute']],)
+            marker=self.pending[sid]=routes if pair else object()
         try:
-            answer,model=self.ask('toolbox_advisor',ADVISOR,q+'\n\nObservations:\n'+facts,1200,sid,marker)
-            with self.lock:
-                if self.pending.get(sid) is marker and answer:
-                    return dict(answer=answer[:6000],model=model)
-            return DENIED
-        except Exception:
-            return DENIED
+            opinions=[]
+            for task in routes:
+                try:
+                    answer,model=self.ask(task,ADVISOR,q+'\n\nObservations:\n'+facts,1200,sid,marker)
+                    opinion=dict(answer=answer[:6000],model=model) if answer else None
+                except Exception:
+                    opinion=None
+                with self.lock:
+                    if self.pending.get(sid) is not marker or not self.read(sid)[1]['advisor']:
+                        return DENIED
+                opinions.append(opinion)
+            return {'opinions':opinions} if pair else (opinions[0] or DENIED)
         finally:
             with self.lock:
                 if self.pending.get(sid) is marker:
@@ -491,12 +588,13 @@ class Toolbox:
 
 def register(ctx):
     box=Toolbox(ctx)
-    for key,label in [('toolbox_neo','Neo'),('toolbox_advisor','Advisor')]:
+    for key,label in [('toolbox_neo','Neo'),('toolbox_advisor','Advisor'),('toolbox_advisor_alt','Advisor B')]:
         ctx.register_auxiliary_task(key,display_name='Toolbox · '+label,description='Optional '+label+' model for Hermes Toolbox')
     ctx.register_rpc('settings',box.settings)
     ctx.register_rpc('draft',box.draft)
     ctx.register_rpc('predict',box.predict)
     ctx.register_rpc('advise',box.advise)
+    ctx.register_rpc('compare',box.compare)
     ctx.register_rpc('collaboration',box.collaboration)
     ctx.register_hook('pre_llm_call',box.start)
     ctx.register_hook('post_llm_call',box.end)

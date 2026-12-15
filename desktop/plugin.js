@@ -4,7 +4,7 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.0.0'}
+const release={version:'2.1.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
@@ -45,10 +45,26 @@ const labels={
   budget:['Excerpt length','节选字符数','節錄字數','抜粋の文字数','발췌 길이'],
   reuse:['Reuse this turn’s AI suggestion for 5 min','本轮 AI 建议复用 5 分钟','本輪 AI 建議重用 5 分鐘','今回の AI 提案を5分間再利用','이번 AI 제안 5분간 재사용'],
   advisor:['Independent advisor','独立顾问','獨立顧問','独立した助言','독립 자문'],
+  advisorRoute:['Advisor model preset','顾问模型配置','顧問模型設定','アドバイザーのモデル設定','자문 모델 설정'],
+  routeHelp:['Assign models in Hermes auxiliary settings. Switching presets turns off automatic advice.','在 Hermes 辅助模型设置中指定模型。切换配置会关闭自动咨询。','在 Hermes 輔助模型設定中指定模型。切換設定會關閉自動諮詢。','Hermes の補助モデル設定で指定します。切り替えると自動相談はオフになります。','Hermes 보조 모델 설정에서 지정하세요. 변경하면 자동 자문이 꺼집니다.'],
+  consult:['Conditional auto-consult','条件式自动咨询','條件式自動諮詢','条件付き自動相談','조건부 자동 자문'],
+  consultInfo:['On risk matches, send a category only to the selected advisor before the reply. One check per turn. May cost money, even if another plugin blocks the turn.','命中风险时，在回复前仅发送任务类别给所选顾问，每轮最多一次。即使其他插件拦截该轮，也可能计费。','符合風險條件時，在回覆前僅傳送任務類別給所選顧問，每輪最多一次。即使其他外掛攔截也可能計費。','リスク検出時に分類のみを回答前に送信します。各ターン最大1回。他のプラグインが遮断しても課金される場合があります。','위험 감지 시 응답 전에 작업 분류만 전송합니다. 턴당 1회이며 다른 플러그인이 차단해도 비용이 발생할 수 있습니다.'],
+  received:['Check suggested','已提供检查建议','已提供檢查建議','確認案を取得','확인 제안 수신'],
+  pending:['Consulting…','咨询中…','諮詢中…','相談中…','자문 중…'],
+  invalid:['No valid check','无有效建议','無有效建議','有効な提案なし','유효한 제안 없음'],
+  duplicate:['Already requested','本轮已请求','本輪已請求','依頼済み','이미 요청함'],
+  cancelled:['Cancelled','已取消','已取消','キャンセル済み','취소됨'],
+  rollback:['Recovery','回滚恢复','回滾復原','復旧','복구'],
+  permissions:['Permissions','权限范围','權限範圍','権限','권한'],
+  invariants:['Behavior preservation','行为一致性','行為一致性','動作の維持','동작 일관성'],
+  concurrency:['Concurrency','并发安全','並行安全','並行処理','동시성'],
+  verification:['Acceptance evidence','验收证据','驗收證據','検証の根拠','검증 근거'],
   caution:['Only the two fields below go to the auxiliary model on click. Charges may apply. Omit secrets.','点击咨询时仅提交下面两项给辅助模型，可能计费。请勿填写敏感信息。','點擊諮詢時僅提交下方兩項給輔助模型，可能計費。請勿填入機密。','下の2項目だけを補助モデルに送ります。課金の可能性あり。機密は入力しないでください。','클릭하면 아래 두 항목만 보조 모델에 전송됩니다. 비용이 발생할 수 있습니다. 기밀은 제외하세요.'],
   question:['Neutral question','中立问题','中立問題','中立的な質問','중립적인 질문'],
   evidence:['Observations, without conclusions','观察证据，不附结论','觀察證據，不附結論','結論を含めない観測結果','결론을 제외한 관찰 결과'],
   ask:['Ask advisor','咨询顾问','諮詢顧問','相談する','자문 요청'],
+  askPair:['Ask A and B separately','分别咨询 A 和 B','分別諮詢 A 和 B','A と B に個別に相談','A와 B에 각각 요청'],
+  pairInfo:['Both presets receive these fields separately. Two charges may apply, even for the same model.','两个配置将分别收到以上内容。即使模型相同，也可能计费两次。','兩個設定將分別收到以上內容。即使模型相同，也可能計費兩次。','両方に同じ入力を個別に送ります。同じモデルでも2回分の料金が発生する場合があります。','같은 입력을 두 설정에 따로 보냅니다. 모델이 같아도 두 번 과금될 수 있습니다.'],
   delegate:['Delegation guidance','委派指引','委派指引','委任ガイド','위임 지침'],
   autoRisk:['Auto · Risk guidance','Auto · 风险提示','Auto · 風險提示','自動 · リスク案内','자동 · 위험 안내'],
   autoDesc:['Local keyword check, including short continuations. Guidance only; no automatic model call or tool dispatch.','本地关键词检查，包括简短续语。只提供指引，不自动调用模型或委派工具。','本機關鍵詞檢查，包括簡短續語。只提供指引，不自動呼叫模型或委派工具。','短い続きも含めローカルで検査。案内のみでモデルやツールを自動実行しません。','짧은 후속 메시지도 로컬 검사합니다. 안내만 하며 모델이나 도구를 자동 호출하지 않습니다.'],
@@ -85,7 +101,7 @@ const stack={display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}
 const muted={color:'var(--ui-text-secondary)',fontSize:12,lineHeight:1.6}
 const control={background:'var(--ui-bg-primary)',color:'inherit',border:'1px solid var(--ui-stroke-secondary)',borderRadius:8,padding:'7px 10px',minWidth:0}
 const menu={...control,background:'var(--ui-bg-elevated)',color:'var(--ui-base)',colorScheme:'inherit'}
-const call=(sid,method,params={})=>host.request(`plugin.${id}.${method}`,{session_id:sid,...params},20000)
+const call=(sid,method,params={})=>host.request(`plugin.${id}.${method}`,{session_id:sid,...params},method==='compare'?35000:20000)
 const current=sid=>host.state.focusedSessionId.get()===sid && host.state.connectionId.get()==='local' && host.state.profile.get()==='default' && host.state.focusedSessionProfile.get()==='default'
 
 export default {id,name:'Hermes Toolbox',version,register(ctx){
@@ -140,7 +156,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const ticket=++seq
     update({saving:true,error:false,proposal:null,notice:null})
     try{
-      const cfg=await call(sid,'settings',{name,value})
+      const cfg=await call(sid,'settings',name==='consult'&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
       if(name==='neo' && cfg?.neo===false)reset(sid)
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
@@ -195,15 +211,21 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   function Advisor({sid,t}){
     const [q,setQ]=useState(''),[facts,setFacts]=useState(''),[answer,setAnswer]=useState(''),[working,setWorking]=useState(false)
     const lock=useRef(false)
-    async function ask(){
+    async function ask(pair){
       if(lock.current || !current(sid) || !state.cfg?.advisor)return
       lock.current=true;setWorking(true);setAnswer('')
-      try{const r=await call(sid,'advise',{question:q,evidence:facts});setAnswer(r?.answer||t('error'))}
+      try{
+        const r=await call(sid,pair?'compare':'advise',{question:q,evidence:facts})
+        const format=v=>v?.answer?[v.model,v.answer].filter(Boolean).join('\n'):t('error')
+        if(current(sid))setAnswer(pair&&Array.isArray(r?.opinions)?r.opinions.map((v,i)=>`${i?'B':'A'} · ${format(v)}`).join('\n\n'):format(r))
+      }
       catch{setAnswer(t('error'))}finally{lock.current=false;setWorking(false)}
     }
     return h('div',{style:stack},h('small',{style:muted},t('caution')),
       ...[[q,setQ,'question'],[facts,setFacts,'evidence']].map(([value,set,key])=>h('textarea',{key,style:control,'aria-label':t(key),placeholder:t(key),maxLength:2048,disabled:working,value,onChange:e=>{set(e.target.value);setAnswer('')}})),
-      h('button',{style:control,disabled:working||!q.trim()||!facts.trim(),onClick:ask},working?'…':t('ask')),
+      h('button',{style:control,disabled:working||!q.trim()||!facts.trim(),onClick:()=>ask(false)},working?'…':t('ask')),
+      h('small',{style:muted},t('pairInfo')),
+      h('button',{style:control,disabled:working||!q.trim()||!facts.trim(),onClick:()=>ask(true)},t('askPair')),
       answer && h('div',{role:'status',style:{whiteSpace:'pre-wrap'}},answer))
   }
   function Typing({t}){
@@ -258,7 +280,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       setCollab(null)
       if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error','dispatched','complete'].includes(r?.delegation))setCollab({...r,sid})}).catch(()=>{})
       return ()=>{active=false}
-    },[sid,busy,cfg?.auto,cfg?.delegate])
+    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
@@ -277,7 +299,16 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
                 if(!current(sid))return
                 reset(sid);update(notice?.status==='muted'?{notice:null}:{})
               }},t('resetFeedback'))))),
-        toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),
+        toggle('advisor'),cfg.advisor && h('div',{style:stack},
+          cfg.advisorRoute && h('label',{style:stack},t('advisorRoute'),
+            h('select',{style:menu,disabled:saving,value:cfg.advisorRoute,onChange:e=>save('advisorRoute',e.target.value)},
+              h('option',{style:menu,value:'default'},'Toolbox · Advisor'),h('option',{style:menu,value:'alternate'},'Toolbox · Advisor B'))),
+          cfg.advisorRoute && h('small',{style:muted},t('routeHelp')),
+          typeof cfg.consult==='boolean' && toggle('consult','consultInfo'),
+          cfg.consult && collab?.sid===sid && collab.consultation && h('small',{role:'status',style:muted},
+            [t(collab.consultation==='failed'?'error':collab.consultation),collab.advisorModel,
+              collab.check && t(collab.check==='evidence'?'verification':collab.check)].filter(Boolean).join(' · ')),
+          h(Advisor,{sid,t,key:sid+':'+cfg.advisorRoute})),
         h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
         toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
