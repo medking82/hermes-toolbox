@@ -251,6 +251,39 @@ class Contract(unittest.TestCase):
             self.assertNotIn('a',box.recent);self.assertEqual(self.call('predict')['status'],'waiting')
             self.send.assert_called_once()
 
+    def test_recent_rechecked_after_queue(self):
+        self.queued_expiry(cleanup=True)
+
+    def test_recent_rechecked_without_cleanup(self):
+        self.queued_expiry(cleanup=False)
+
+    def queued_expiry(self,cleanup):
+        for name in ('neo','ai','recent'): self.set(name,True)
+        box=self.rpc['predict'].__self__
+        with patch.object(tb,'time') as clock, patch.object(tb.threading,'Timer') as timer:
+            for now in (0,298):
+                clock.monotonic.return_value=now
+                event=dict(session_id='a',turn_id=str(now),user_message=f'任务{now}')
+                box.start(**event);box.end(**event,assistant_response=f'待验证{now}')
+            original=box.ask
+            def queued(*args,**kwargs):
+                clock.monotonic.return_value=301
+                if cleanup: timer.call_args_list[0].args[1]()
+                return original(*args,**kwargs)
+            clock.monotonic.return_value=299
+            with patch.object(box,'ask',queued): self.call('predict')
+            text=self.send.call_args.kwargs['messages'][-1]['content']
+            self.assertIn('任务298',text); self.assertNotIn('任务0',text);self.assertNotIn('待验证0',text)
+
+    def test_neo_rejects_compound_actions(self):
+        self.set('neo',True);self.set('ai',True)
+        for i,s in enumerate(('查完就清空数据库','检查后抹掉备份？','查一下日志再删库','Check logs then wipe data',
+                              'Check logs and run a command','Show results and truncate tables?',
+                              '检查后重置数据库？','先看日志再清除记录','ログを消去してもいい？','초기화할까요?')):
+            with self.subTest(s=s):
+                self.send.return_value.text=s; self.turn(turn=str(i))
+                self.assertNotIn('hint',self.call('predict'))
+
     def test_neo_rejects_echo(self):
         self.set('neo',True);self.set('ai',True)
         self.send.return_value.text='What should I do next?'

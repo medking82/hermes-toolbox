@@ -5,6 +5,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True)
 VERSION = '2.0.0'
@@ -114,11 +115,28 @@ def dialogue(pairs, budget):
     return '\n'.join(reversed(rows))
 
 
+UNSAFE = re.compile(
+    r'(?i)[;|&$<>{}=]|\d{6,}|批准|付款|支付|同意|授权|授權|刪|删|清空|清除|抹掉|擦除|重置|覆盖|覆蓋|格式化|销毁|銷毀|重启|重啟|'
+    r'推送|发布|發佈|部署|发送|發送|确认|確認(?!して$)|忽略|转账|轉帳|購入|承認|削除|消去|初期化|送信|결제|삭제|승인|전송|초기화|'
+    r'\b(?:approve|authorize|confirm|pay|buy|delete|drop|publish|deploy|push|send|merge|ignore|sudo|restart|wipe|truncate|erase|purge|reset|destroy|overwrite|remove|rm)\b')
+# Match the whole request, never a trusted prefix followed by arbitrary actions.
+REQUEST = re.compile(
+    r'(?i)继续|繼續|continue|(?:先|再|请|請)?(?:查|看|检查|檢查|验证|驗證|分析|解释|說明|说明)(?:一下)?'
+    r'(?:构建日志|建置日誌|日志|日誌|原因|测试结果|測試結果|改动|變更|PR\s*审查进度|PR\s*审核进度|PR\s*進度|PR\s*进度)?|'
+    r'跑(?:一下)?(?:回归测试|回歸測試)|(?:check|inspect|review|show|verify|explain) (?:the )?(?:build |test |regression |PR )?(?:logs?|results?|status|diff|changes|failure)|'
+    r'(?:ログ|テスト結果)を(?:確認して|調べて)|(?:로그를|결과를) 확인해 주세요')
+
+
 def safe(text):
-    return (0 < len(text) <= 80 and text.isprintable() and text[0].isalpha() and not PRIVATE.search(text)
-            and not re.search(r'(?i)[;；|&$<>{}=]|\d{6,}|批准|付款|支付|同意|授权|授權|刪除|删除|推送|发布|發佈|部署|发送|發送|确认|確認(?!して$)|忽略|转账|轉帳|購入|承認|削除|送信|결제|삭제|승인|전송|\b(?:approve|authorize|confirm|pay|buy|delete|drop|publish|deploy|push|send|merge|ignore|sudo|restart)\b',text)
-            and not re.fullmatch(r'(?i)下一步呢?[?？]|what[’\x27]s next\?',text)
-            and (text.endswith(('?', '？')) or re.match(r'(?i)^(?:继续$|繼續$|continue$|(?:请|請|先|再)?(?:查|看|检查|檢查|验证|驗證|分析|解释|說明|说明|比较|比較|跑一下)|(?:check|inspect|compare|explain|verify|review|show)\b|.+(?:確認して|調べて|확인해 주세요|비교해 주세요)$)',text) is not None))
+    if not isinstance(text,str) or not 0<len(text)<=80 or not text.isprintable() or not text[0].isalpha():
+        return False
+    value=unicodedata.normalize('NFKC',text)
+    if PRIVATE.search(value) or UNSAFE.search(value) or UNSAFE.search(value.replace(' ','')):
+        return False
+    if value.endswith('?'):
+        return (value.count('?')==1 and not re.fullmatch(r'(?i)下一步呢?\?|what[’\x27]s next\?',value)
+                and not re.search(r'(?i)\b(?:then|execute|and run)\b|然后|然後|接着|接著|再执行|再執行',value))
+    return REQUEST.fullmatch(value.rstrip('.。')) is not None
 
 
 class Toolbox:
@@ -366,11 +384,24 @@ class Toolbox:
                     if not (cfg['neo'] and cfg['ai'] and self.turns.get(sid) is marker
                             and time.monotonic() < marker['expires']):
                         return '', None
+                    # Build only after obtaining the dispatch gate. Cleanup timers may be late.
+                    if cfg['recent'] and marker.get('paired'):
+                        now = time.monotonic()
+                        pairs = [p for p in self.recent.get(sid,[]) if p[0]>now]
+                        if pairs and pairs[-1][0]==marker['expires']:
+                            context = dialogue(pairs,cfg['budget'])
+                            if time.monotonic()<pairs[0][0]:
+                                text = context or text
+                    if time.monotonic()>=marker['expires']:
+                        return '', None
                 elif not cfg['advisor'] or self.pending.get(sid) is not marker:
                     return '', None
             result = self.ctx.llm.complete(task=task, purpose=task, max_tokens=limit, timeout=14,
                 messages=[{'role':'system','content':prompt},{'role':'user','content':text}])
-        return (result.text or '').strip(), getattr(result,'model',None)
+        answer=(result.text or '').strip()
+        if task=='toolbox_neo' and answer and answer.upper()!='NONE' and answer.casefold() in text.casefold():
+            return None, None  # Echo: filtered, not a model abstention.
+        return answer, getattr(result,'model',None)
 
     def predict(self, params, *, session_id=None, **_):
         sid = session_id
@@ -392,16 +423,15 @@ class Toolbox:
                 return response
             item['claimed']=True
             text=item.pop('text')
-            if cfg['recent'] and item.get('paired'):
-                pairs = [p for p in self.recent.get(sid,[]) if p[0]>time.monotonic()]
-                if pairs and pairs[-1][0]==item['expires']:
-                    text = dialogue(pairs,cfg['budget']) or text
+
         start=time.monotonic()
         try:
             hint, model = self.ask('toolbox_neo',NEO,text,192,sid,item)
-            if hint.upper()=='NONE' or not hint:
+            if hint is None:
+                response['status']='filtered'
+            elif hint.upper()=='NONE' or not hint:
                 response = dict(status='quiet')
-            elif safe(hint) and hint.casefold() not in text.casefold() and hint not in ('What should I do next?','下一步是什么？','下一步呢？'):
+            elif safe(hint) and hint not in ('What should I do next?','下一步是什么？','下一步呢？'):
                 response = dict(status='ai',hint=hint,model=model,category=item['intent'] or 'other')
             else:
                 response['status']='filtered'
