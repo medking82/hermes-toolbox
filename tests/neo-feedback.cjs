@@ -7,6 +7,8 @@ const quota=Function(src.slice(quotaStart,quotaEnd)+';return quotaLines')()
 assert.deepEqual(quota({lines:['Account limits','5h: 40% used','user@example.org 50%','Weekly: 100% used'],nous_lines:['other 99%']}),['5h: 40% used','Weekly: 100% used'])
 assert.deepEqual(quota({lines:['unknown',null,3,'12% https://invalid/']}),[])
 assert.deepEqual(quota(null),[])
+assert.deepEqual(quota({lines:['  model-a: 80%','Unavailable: 90%','Session: 140% used','Weekly: 80% remaining (60% used)','Session: 0% remaining (100% used) • resets now (2020-01-01 00:00 UTC)']}),[])
+assert.deepEqual(quota({lines:['Session: 58% remaining (42% used) • private detail','Weekly: 0% remaining (100% used)']}),['Session: 58% remaining (42% used)','Weekly: 0% remaining (100% used)'])
 const state={sid:'a'}
 const start=src.indexOf('  const dismissed='),end=src.indexOf('  async function refresh()')
 assert.ok(start>0 && end>start)

@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.0.0-dev.2
+# Hermes Toolbox · 3.0.0-dev.3
 
 Development branch, not a Marketplace release. The latest published package is still 2.4.0.
 
@@ -50,7 +50,11 @@ The main agent still decides whether to call `delegate_task`. Each task must spe
 
 **Check session plan limits** asks Hermes for `session.account_usage` on click. Hermes may contact signed-in providers. Toolbox shows percentage lines reported for the session route, not the separate Nous block. The view is transient (60 seconds), may reflect cached data and is not a verified billing identity or a guarantee of available quota. It never selects another account or automatically authorizes inference.
 
+Only recognized session and weekly percentage formats are displayed. Duplicate labels, inconsistent percentages, expired reset notices, free-form details and per-model shares are omitted. A missing window means unknown, not zero. Local-only wording also suppresses delegation suggestions and keeps adaptive worker capacity at zero, even after edits. Text detection is heuristic; use strict mode for a hard refusal of observed starts.
+
 ### Optional local request compaction
+
+Under context pressure, older tool logs can also be shortened within a single result. Consecutive identical lines are shown once with the exact number of additional repetitions. Different lines, including isolated errors, stay in order. Results referenced by other messages are kept intact.
 
 On a test profile only, explicitly select `context.engine: hermes-toolbox` and start a new session. This profile-wide selection **replaces the built-in compressor** while active. Leave the default in place if you need automatic model summaries or manual `/compress`. Return to `context.engine: default` before uninstalling.
 

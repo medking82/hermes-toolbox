@@ -526,6 +526,21 @@ class Contract(unittest.TestCase):
         with patch.object(tb.time,'monotonic',return_value=1e15):
             self.assertFalse(self.call('brief').get('text'))
 
+    def test_local_only_risk_never_escalates(self):
+        self.set('adaptive',True);self.set('auto',True)
+        for i,text in enumerate(('严禁外发，仅分析生产部署','Offline only: review deployment','本機分析，部署')):
+            event=dict(session_id='a',turn_id=str(i),platform='desktop')
+            hint=self.hooks['pre_llm_call'](**event,user_message=text)
+            self.assertFalse(hint)
+            self.hooks['post_tool_call'](**event,tool_name='patch',status='ok',result='ok')
+            self.assertTrue(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'review'}))
+
+    def test_localization_is_not_local_only(self):
+        self.set('adaptive',True);self.set('auto',True)
+        event=dict(session_id='a',turn_id='loc',platform='desktop')
+        self.hooks['pre_llm_call'](**event,user_message='请委派子代理审查本地化部署')
+        self.assertIsNone(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'review'}))
+
     def test_adaptive_ceiling(self):
         self.set('adaptive',True)
         event=dict(session_id='a',turn_id='1',platform='desktop')

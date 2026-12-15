@@ -16,7 +16,7 @@ import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False)
-VERSION = '3.0.0-dev.2'
+VERSION = '3.0.0-dev.3'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -30,6 +30,8 @@ CHECKS = {
 REVIEW = ('Choose the most useful independent check for the given task category. Return exactly one key: '
           + json.dumps(CHECKS))
 
+
+LOCAL_WORK = re.compile(r'(?i)\b(?:offline|local only|locally only|keep (?:it|this) local|confidential|internal only|do not share)\b|保密|机密|機密|外传|外傳|外发|外發|本地(?!化)|本機|本机|离线|離線|社外秘|비공개')
 
 def category(text):
     if not isinstance(text,str) or len(text)>4000 or LOCAL_ONLY.search(text) or NO_TEAM.search(text) or PRIVATE.search(text):
@@ -405,7 +407,8 @@ class Toolbox:
                                     text = candidate[:4000]
                                     break
                 risk = bool(RISK.search(text[:4000]) or COMPLEX.search(text[:4000]))
-            denied = any(NO_TEAM.search(v) for v in (text,_.get('user_message')) if isinstance(v,str))
+            denied = any(NO_TEAM.search(v) or LOCAL_WORK.search(v)
+                         for v in (text,_.get('user_message')) if isinstance(v,str))
             guide = not denied and not cfg['strict'] and (cfg['delegate'] or risk)
             if len(self.collab)>=64 and session_id not in self.collab:
                 self.collab.pop(next(iter(self.collab)))

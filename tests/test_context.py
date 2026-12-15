@@ -65,6 +65,18 @@ class Engine(unittest.TestCase):
         self.assertIn('unique diagnostic',changed[7]['content'])
         self.assertNotIn('same build diagnostic',repr(vars(self.engine)))
 
+    def test_unique_logs_keep_exceptions_and_run_counts(self):
+        rows=transcript()
+        for i,row in enumerate(rows):
+            if row['role']=='tool':
+                row['content']=f'start {i}\n'+f'poll {i}\n'*600+'ERROR 19\n'+f'poll {i}\n'*401+f'exit {i}'
+        original=deepcopy(rows)
+        self.assertIsNone(self.engine.select_context(rows,budget_tokens=100000))
+        out=self.engine.select_context(rows,budget_tokens=10000)
+        self.assertIsNotNone(out)
+        self.assertEqual(out[7]['content'],'start 7\npoll 7\n[Previous line repeated 599 more times.]\nERROR 19\npoll 7\n[Previous line repeated 400 more times.]\nexit 7')
+        self.assertEqual(rows,original);self.assertEqual(out[-6:],rows[-6:])
+
     def test_no_elision_without_equal_source(self):
         rows=transcript()
         for i,row in enumerate(rows):

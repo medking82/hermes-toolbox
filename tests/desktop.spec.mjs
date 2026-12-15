@@ -265,6 +265,15 @@ plugins:
   } finally {
     if (app) await app.close().catch(()=>{})
     stopSandboxGatewayDaemons(root,base)
-    fs.rmSync(root,{recursive:true,force:true,maxRetries:6,retryDelay:150})
+    // A sandbox helper may still be finishing a cache write after Electron exits.
+    // Retry the whole tree on macOS, not just the failed child directory.
+    const deadline=Date.now()+20000
+    for(;;){
+      try{await fs.promises.rm(root,{recursive:true,force:true});break}
+      catch(error){
+        if(error.code!=='ENOTEMPTY'||Date.now()>=deadline)throw error
+        await new Promise(resolve=>setTimeout(resolve,500))
+      }
+    }
   }
 })

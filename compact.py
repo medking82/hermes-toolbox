@@ -1,5 +1,7 @@
 """Opt-in, request-only compaction. No inference, tool dispatch or durable summary."""
 import hashlib
+from io import StringIO
+from itertools import groupby
 
 from agent.context_engine import ContextEngine
 
@@ -104,9 +106,29 @@ class LocalContextEngine(ContextEngine):
             if (source == index or index in protected or index <= self.protect_first_n or
                     body != request_messages[source]['content'][left:right]):
                 continue
+            protected.add(source)
             note = f'[Middle lines identical to message {source+1} above, excluding its first and last lines.]'
             output[index] = dict(row, content=text[:start]+note+text[stop:])
             self._saved += len(body) - len(note)
+        # Keep all referenced sources intact, including middle-line references.
+        for index in range(self.protect_first_n+1, end):
+            row=request_messages[index]
+            text=row.get('content')
+            if (index in protected or output[index] is not row or row.get('role')!='tool'
+                    or not row.get('tool_call_id') or not isinstance(text,str)
+                    or not 2048 <= len(text) <= 2000000 or text.count('\n') < 3):
+                continue
+            buf=StringIO()
+            for line, run in groupby(StringIO(text)):
+                count=sum(1 for _ in run)
+                if count>=3 and (count-1)*len(line)>=512:
+                    buf.write(line)
+                    buf.write(f'[Previous line repeated {count-1} more times.]\n')
+                else:
+                    buf.write(line*count)
+            if buf.tell()<len(text):
+                output[index]=dict(row,content=buf.getvalue())
+                self._saved+=len(text)-buf.tell()
         return output if self._saved else None
 
     def get_status(self):

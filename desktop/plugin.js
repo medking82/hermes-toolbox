@@ -4,7 +4,7 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.0.0-dev.2'}
+const release={version:'3.0.0-dev.3'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
@@ -329,8 +329,18 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   }
   function quotaLines(value){
     if(!Array.isArray(value?.lines))return []
-    return value.lines.filter(s=>typeof s==='string'&&s.length<=240&&/\d\s*%/.test(s)&&
-      !/[@\x00-\x1f]|https?:|bearer|password|api[_ -]?key|token|[a-z0-9_-]{28,}/i.test(s)).slice(0,8)
+    // Hermes also returns free-form details and per-model shares. Neither is a limit.
+    const windows=new Map()
+    for(const line of value.lines){
+      if(typeof line!=='string'||line.length>240||/[\x00-\x1f]/.test(line))continue
+      const [summary,detail='']=line.split(' • ',2)
+      const match=/^(Session|Weekly|Current session|Current week|Opus week|Sonnet week|5h|7d): (?:(\d{1,3})% remaining \((\d{1,3})% used\)|(\d{1,3})% used)$/.exec(summary)
+      if(!match)continue
+      const [,label,left,spent,only]=match
+      const valid=only!==undefined?Number(only)<=100:Number(left)+Number(spent)===100
+      windows.set(label,valid&&!windows.has(label)&&!/^resets now\b/.test(detail)?summary:null)
+    }
+    return [...windows.values()].filter(Boolean)
   }
   function Quota({sid,t}){
     const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
