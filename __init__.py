@@ -7,7 +7,7 @@ import threading
 import time
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True)
-VERSION = '2.0.0-beta.7'
+VERSION = '2.0.0'
 COMPLEX = re.compile(r'(?i)\b(?:refactor\w*|cross-module|state machine|rewrite|porting)\b|重构|重構|跨模块|跨模組|移植|状态机|狀態機|リファクタ|리팩터링')
 NO_TEAM = re.compile(r'(?i)(?:禁止|不要|不用|不得|请勿|請勿|别|別)(?:自动|自動|使用|调用|調用|再|任何|其他|\s)*(?:委派|委托|委託|协作|協作|子代理|派发|派發)|\b(?:no|do not|don.t|never)\s+(?:(?:use|any|auto|automatic|automatically|call)\s+)*(?:sub[- ]?agents?|delegat\w*|delegate_task)\b|\bwork locally\b')
 

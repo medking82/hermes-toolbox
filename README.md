@@ -1,12 +1,12 @@
-# Hermes Toolbox · 2.0.0-beta.7
+# Hermes Toolbox · 2.0.0
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
-One community plugin for **Hermes Desktop 1.0.4 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. This beta supports the local default profile only.
+One community plugin for **Hermes Desktop 1.0.4 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. Version 2.0 supports the local default profile only.
 
 ## Get started
 
-1. Download the source and unpack it as `~/.hermes/plugins/hermes-toolbox/` with `plugin.yaml` directly inside. For evaluation, use a clean local environment. Do not run a legacy predictor alongside it.
+1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.0.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.0.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
@@ -28,7 +28,7 @@ The plugin keeps status, model names, elapsed time, call identifiers and up to 1
 
 When you send, the plugin places a random, single-use identifier in the model-facing copy of the message. The main model may see this identifier. It contains no settings or credentials. The local plugin keeps the selected switches in memory for up to two minutes and consumes the identifier on the first turn. A fresh chat starts with all switches off.
 
-This candidate does not implement account-bound subscription advisors, worker model selection, compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
+This plugin does not implement account-bound subscription advisors, worker model selection, compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
 
 ## Try a follow-up
 
