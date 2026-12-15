@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import threading
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('toolbox', ROOT/'__init__.py')
 assert spec and spec.loader
 tb = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tb)
+with patch.dict(sys.modules,{'toolbox':tb}):
+    spec.loader.exec_module(tb)
 
 
 class Contract(unittest.TestCase):
@@ -39,6 +41,82 @@ class Contract(unittest.TestCase):
         event=dict(session_id=sid,turn_id=turn,platform='desktop')
         self.hooks['pre_llm_call'](**event)
         self.hooks['post_llm_call'](**event,assistant_response=text)
+
+    def test_account_guard_denies_before_dispatch(self):
+        self.set('neo',True);self.set('ai',True);self.set('advisor',True);self.set('consult',True)
+        self.set('strict',True)
+        for actual in ('A','B'):
+            self.send.side_effect=lambda **kw: self.fail('unexpected route '+actual)
+            event=dict(session_id='a',turn_id=actual,model='same',platform='desktop',user_message='Deploy to production')
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,assistant_response='Build failed.')
+            self.assertEqual(self.call('predict')['status'],'local')
+            for name in ('advise','compare'):
+                self.assertEqual(self.call(name,question='Why?',evidence='failed'),tb.DENIED)
+            self.assertTrue(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'review'}))
+            self.assertIsNone(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'action':'stop'}))
+        self.send.assert_not_called()
+        self.assertFalse(self.call(sid='other')['strict'])
+        self.set('strict',False);self.assertFalse(self.call()['ai'] or self.call()['advisor'])
+
+    def test_moa_consent_and_isolation(self):
+        self.set('advisor',True);self.set('consult',True)
+        self.assertEqual(self.call(name='moa',value=True),tb.DENIED)
+        self.assertTrue(self.call(name='moa',value=True,expectedRoute='default')['moa'])
+        event=dict(session_id='a',turn_id='first',platform='desktop',user_message='Deploy the blue build',
+                   conversation_history=[{'role':'user','content':'unrelated story'}])
+        self.send.side_effect=[SimpleNamespace(text='Compare blue rollback.',model='a'),SimpleNamespace(text='Review release gates.',model='b')]
+        response=self.hooks['pre_llm_call'](**event)
+        self.assertIn('Compare blue rollback.',response);self.assertIn('Review release gates.',response)
+        a,b=self.send.call_args_list
+        self.assertEqual(a.kwargs['messages'][1],b.kwargs['messages'][1]);self.assertNotEqual(a.kwargs['messages'][0],b.kwargs['messages'][0])
+        self.assertIn('blue build',str(b));self.assertNotIn('unrelated story',str(b));self.assertNotIn('blue rollback',str(b))
+        self.assertNotIn('blue build',str(self.data));self.assertNotIn('blue rollback',str(self.call('collaboration')))
+        self.hooks['pre_llm_call'](**event)
+        for text in ('work locally deploy','Deployment password: example','hello'):
+            self.hooks['pre_llm_call'](**dict(event,user_message=text,turn_id=text))
+        self.assertEqual(self.send.call_count,2)
+        self.set('advisorRoute','alternate');self.assertFalse(self.call()['moa'])
+
+    def test_raw_message_boundaries(self):
+        self.set('advisor',True);self.set('consult',True)
+        self.assertTrue(self.call(name='moa',value=True,expectedRoute='default')['moa'])
+        for i,text in enumerate(['严禁外发，仅分析生产部署','嚴禁外傳，部署','Keep this confidential: deploy',
+                                 'Review deployment, internal only','never share deployment info','仅限内部分析生产部署']):
+            self.hooks['pre_llm_call'](session_id='a',turn_id=str(i),platform='desktop',user_message=text)
+        self.send.assert_not_called()
+
+    def test_other_registration_cannot_confirm_strict_mid_call(self):
+        self.set('advisor',True)
+        box=self.rpc['settings'].__self__;other=tb.Toolbox(box.ctx)
+        entered,done,confirmed,started=(threading.Event() for _ in range(4))
+        def delay(**kw):
+            entered.set();done.wait(3);return SimpleNamespace(text='fixture')
+        def disable():
+            started.set()
+            if other.settings(dict(name='strict',value=True),session_id='a').get('strict'):confirmed.set()
+        self.send.side_effect=delay
+        call=threading.Thread(target=lambda:self.call('advise',question='Test?',evidence='example'))
+        change=threading.Thread(target=disable)
+        call.start();self.assertTrue(entered.wait(2));change.start();self.assertTrue(started.wait(1))
+        early=confirmed.wait(.15);done.set();call.join(3);change.join(3)
+        self.assertFalse(early);self.assertTrue(confirmed.is_set())
+        self.assertEqual(self.call('advise',question='Test?',evidence='example'),tb.DENIED)
+        self.send.assert_called_once()
+
+    def test_moa_partial_and_revocation(self):
+        self.set('advisor',True);self.set('consult',True)
+        self.assertTrue(self.call(name='moa',value=True,expectedRoute='default')['moa'])
+        event=dict(session_id='a',turn_id='t',platform='desktop',user_message='Review deployment')
+        self.send.side_effect=[RuntimeError('hidden'),SimpleNamespace(text='Check rollback.',model='b')]
+        self.assertIn('Check rollback.',self.hooks['pre_llm_call'](**event))
+        self.assertEqual(self.call('collaboration')['consultation'],'partial')
+        box=self.rpc['settings'].__self__;ask=box.ask
+        def cancel(*args):
+            self.set('strict',True);return ask(*args)
+        with patch.object(box,'ask',cancel):
+            self.assertFalse(self.hooks['pre_llm_call'](**dict(event,turn_id='t2')))
+        self.assertEqual(self.send.call_count,2)
 
     def test_version_handshake_is_read_only(self):
         version = self.call()['toolbox_version']

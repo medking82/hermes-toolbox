@@ -4,11 +4,20 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.0.0-dev.1'}
+const release={version:'3.0.0-dev.2'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  strict:['Require verified same-account calls','仅允许已核实的同账号调用','僅允許已核實的同帳號呼叫','確認済み同一アカウントのみ','확인된 동일 계정만 허용'],
+  strictInfo:['The current SDK cannot attest the account. This turns off Toolbox AI and blocks native worker starts and continuations through this hook. It does not pin Hermes itself.','当前 SDK 无法证明账号一致。开启后关闭工具箱 AI，阻止经本钩子新建和续跑子任务，不锁定 Hermes 主请求。','目前 SDK 無法證明帳號一致。開啟後關閉工具箱 AI，阻止經此掛鉤建立及續跑子任務，不鎖定主請求。','確認不能のため AI と子タスク開始・再開を無効化。主要求は固定されません。','확인이 불가능해 AI와 하위 작업 시작 및 재개를 차단합니다. 주 요청은 고정하지 않습니다.'],
+  moa:['Automatic paired MoA','自动双顾问 MoA','自動雙顧問 MoA','自動二者 MoA','자동 이중 MoA'],
+  moaInfo:['Replaces category-only advice on risk matches. Sends the current message to both presets, then gives both opinions to the main model for synthesis. Two possible charges, even on blocked turns. Avoid sensitive chats.','命中风险时改为将当前消息原文发送给两个预设，两个意见交主模型综合。即使本轮被拦截也可能计费两次。敏感会话请勿开启。','命中風險時改將當前訊息原文傳給兩個預設，兩份意見交主模型綜合。即使被攔截也可能計費兩次。敏感對話請勿開啟。','該当時、分類の代わりに現在のメッセージを両方に送り、主モデルが統合します。拒否時も2回課金の可能性。機密情報は不可。','위험 감지 시 현재 메시지 원문을 두 설정으로 보내고 주 모델이 종합합니다. 차단되어도 두 번 과금될 수 있습니다. 민감한 대화에서는 끄세요.'],
+  paired:['Two opinions returned','已返回两份意见','已回傳兩份意見','回答 2 件','의견 2개'],
+  partial:['One opinion returned','仅返回一份意见','僅回傳一份意見','回答 1 件','의견 1개'],
+  quota:['Check session plan limits','查询本次会话额度','查詢本次對話額度','セッションの利用枠を確認','세션 한도 확인'],
+  quotaInfo:['Hermes may contact providers. Route snapshot only, not proof of billing identity. Hidden after 60 seconds.','Hermes 可能联网查询服务商。只显示会话路由快照，不能证明扣费账号。60 秒后隐藏。','Hermes 可能連線查詢供應商。只顯示對話路由快照，無法證明扣費帳號。60 秒後隱藏。','提供元に照会する場合があります。経路の参考値で課金先の証明ではありません。60秒後に非表示。','제공사에 조회할 수 있습니다. 경로 참고값이며 결제 계정 증명이 아닙니다. 60초 후 숨깁니다.'],
+  quotaMissing:['No verified usage window','暂无可显示的额度窗口','暫無可顯示的額度視窗','使用枠の情報なし','사용 한도 정보 없음'],
   stageLog:['Returned roles','已返回的角色','已回傳的角色','完了した役割','반환된 역할'],
   research:['Research','检索','檢索','調査','조사'],
   implement:['Implementation','执行','執行','実装','구현'],
@@ -184,7 +193,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const ticket=++seq
     update({saving:true,error:false,proposal:null,notice:null})
     try{
-      const cfg=await call(sid,'settings',['consult','incident'].includes(name)&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
+      const cfg=await call(sid,'settings',['consult','incident','moa'].includes(name)&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
       if(name==='neo' && cfg?.neo===false)reset(sid)
       if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
@@ -318,6 +327,33 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       note&&(note.text?h('div',{style:stack},h('small',null,`${t('chars')} ${note.source} → ${Array.from(note.text).length}`),
         h('textarea',{style:control,readOnly:true,rows:6,value:note.text,'aria-label':t('brief')})):h('small',null,t('waiting'))))
   }
+  function quotaLines(value){
+    if(!Array.isArray(value?.lines))return []
+    return value.lines.filter(s=>typeof s==='string'&&s.length<=240&&/\d\s*%/.test(s)&&
+      !/[@\x00-\x1f]|https?:|bearer|password|api[_ -]?key|token|[a-z0-9_-]{28,}/i.test(s)).slice(0,8)
+  }
+  function Quota({sid,t}){
+    const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
+    const [snapshot,setSnapshot]=useState(null),seq=useRef(0)
+    useEffect(()=>{setSnapshot(null);return ()=>{seq.current++}},[sid,model,gateway])
+    useEffect(()=>{
+      if(!snapshot?.expires)return
+      const timer=setTimeout(()=>setSnapshot(null),Math.max(0,snapshot.expires-Date.now()))
+      return ()=>clearTimeout(timer)
+    },[snapshot])
+    async function refreshLimits(){
+      if(!current(sid)||gateway!=='open')return
+      const ticket=++seq.current
+      setSnapshot({loading:true,model})
+      let lines=[]
+      try{lines=quotaLines(await host.request('session.account_usage',{session_id:sid},25000))}catch{}
+      if(ticket===seq.current&&current(sid)&&host.state.model.get()===model)
+        setSnapshot({model,lines,expires:Date.now()+60000})
+    }
+    return h('div',{style:stack},h('button',{style:control,disabled:gateway!=='open'||!!snapshot?.loading,onClick:refreshLimits},t('quota')),
+      h('small',{style:muted},t('quotaInfo')),
+      snapshot?.model===model&&snapshot?.lines&&snapshot.expires>Date.now()&&h('small',{role:'status',style:{whiteSpace:'pre-wrap'}},snapshot.lines.join('\n')||t('quotaMissing')))
+  }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
     const [box,t]=useBox(),{sid,cfg,saving,error,notice}=box
@@ -328,15 +364,16 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       setCollab(null)
       if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error','dispatched','complete'].includes(r?.delegation))setCollab({...r,sid})}).catch(()=>{})
       return ()=>{active=false}
-    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit,cfg?.adaptive,cfg?.incident,cfg?.checkCache])
+    },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit,cfg?.adaptive,cfg?.strict,cfg?.moa,cfg?.incident,cfg?.checkCache])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
       h(Doctor,{t,sid,cfg,saving}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
-        h('small',{style:muted},t('session')),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
+        h('small',{style:muted},t('session')),h(Quota,{sid,t,key:sid}),
+        typeof cfg.strict==='boolean'&&toggle('strict','strictInfo'),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
           typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
-          toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
+          !cfg.strict&&toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
             h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
           h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · ')),
@@ -350,12 +387,13 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
               }},t('resetFeedback'))))),
         typeof cfg.brief==='boolean' && toggle('brief','briefInfo'),
         cfg.brief && h(Brief,{sid,t,key:sid}),
-        toggle('advisor'),cfg.advisor && h('div',{style:stack},
+        !cfg.strict&&toggle('advisor'),cfg.advisor && h('div',{style:stack},
           cfg.advisorRoute && h('label',{style:stack},t('advisorRoute'),
             h('select',{style:menu,disabled:saving,value:cfg.advisorRoute,onChange:e=>save('advisorRoute',e.target.value)},
               h('option',{style:menu,value:'default'},'Toolbox · Advisor'),h('option',{style:menu,value:'alternate'},'Toolbox · Advisor B'))),
           cfg.advisorRoute && h('small',{style:muted},t('routeHelp')),
-          typeof cfg.consult==='boolean' && toggle('consult','consultInfo'),
+          typeof cfg.consult==='boolean' && toggle('consult',cfg.moa?undefined:'consultInfo'),
+          cfg.consult && typeof cfg.moa==='boolean' && toggle('moa','moaInfo'),
           cfg.consult && typeof cfg.incident==='boolean' && toggle('incident','incidentHelp'),
           cfg.consult && typeof cfg.checkCache==='boolean' && toggle('checkCache','cacheHelp'),
           cfg.consult && collab?.sid===sid && collab.consultation && h('small',{role:'status',style:muted},

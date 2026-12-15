@@ -116,6 +116,14 @@ plugins:
       }
       await settings()
       const toggle=name=>page.getByRole('switch',{name,exact:true})
+      const quota=page.getByRole('button',{name:'查询本次会话额度'})
+      await expect(quota).toBeVisible()
+      // Disposable offline profile: no provider windows or usable account.
+      await quota.click();await expect(page.getByText('暂无可显示的额度窗口',{exact:true})).toBeVisible({timeout:27000})
+      await toggle('仅允许已核实的同账号调用').click()
+      await expect(toggle('仅允许已核实的同账号调用')).toBeChecked()
+      await expect(toggle('独立顾问')).toHaveCount(0)
+      await toggle('仅允许已核实的同账号调用').click()
       await expect(toggle('Auto · 风险提示')).not.toBeChecked()
       await toggle('Auto · 风险提示').click()
       await expect(toggle('Auto · 风险提示')).toBeChecked()
@@ -179,7 +187,7 @@ plugins:
       await expect(toggle('条件式自动咨询')).not.toBeChecked()
       await route.selectOption('alternate');await expect(route).toHaveValue('alternate')
       await toggle('条件式自动咨询').click();await expect(toggle('条件式自动咨询')).toBeChecked()
-      for(const name of ['连续错误检查','复用检查项','自适应委派上限','检查并行写入范围']){
+      for(const name of ['自动双顾问 MoA','连续错误检查','复用检查项','自适应委派上限','检查并行写入范围']){
         await expect(toggle(name)).not.toBeChecked();await toggle(name).click();await expect(toggle(name)).toBeChecked()
       }
       await route.selectOption('default');await expect(toggle('条件式自动咨询')).not.toBeChecked()

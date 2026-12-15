@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.0.0-dev.1
+# Hermes Toolbox · 3.0.0-dev.2
 
 Development branch, not a Marketplace release. The latest published package is still 2.4.0.
 
@@ -44,7 +44,19 @@ Use only on a profile where you authorize role selection. In Hermes, set `delega
 
 The main agent still decides whether to call `delegate_task`. Each task must specify `toolbox_role`. Hermes starts the children and manages their permissions. The backend supplies a model ID on the inherited provider with no alternate fallback list. Selecting another model can incur costs. A returned role is a task label, not evidence of which account was billed. With guidance on, synchronous complete batches record recent role labels; implementation results carry an independent verification reminder. No second worker is automatically launched by that reminder.
 
-This plugin does not implement account-bound subscription advisors, account quota checks, model compression or inline ghost text. It is not a drop-in replacement for installations that rely on those features.
+### Subscription safeguards and limits
+
+**Require verified same-account calls** is an opt-in refusal policy, not a login or a pin. Hermes 1.0.4 does not attest which subscription handled the main request. Enabling this policy therefore disables Toolbox AI (including manual advice and MoA) and blocks `delegate_task` starts and continuations observed by this hook. It cannot cancel an in-flight request, constrain other plugins or control the main model. Turning it off does not restore prior AI consent.
+
+**Check session plan limits** asks Hermes for `session.account_usage` on click. Hermes may contact signed-in providers. Toolbox shows percentage lines reported for the session route, not the separate Nous block. The view is transient (60 seconds), may reflect cached data and is not a verified billing identity or a guarantee of available quota. It never selects another account or automatically authorizes inference.
+
+### Optional local request compaction
+
+On a test profile only, explicitly select `context.engine: hermes-toolbox` and start a new session. This profile-wide selection **replaces the built-in compressor** while active. Leave the default in place if you need automatic model summaries or manual `/compress`. Return to `context.engine: default` before uninstalling.
+
+The engine prepares an in-memory index of repeated tool outputs after a turn. At 70% estimated context pressure it replaces only older exact duplicates of long plain-text tool results or their identical middle lines (preserving different headers and final statuses) with a reference to an earlier intact copy in the same request. It compares the actual text again, protects the recent tail and current user turn, and never rewrites stored history. It neither generates nor applies model summaries. Unique content can still overflow the window, and changing a request may invalidate prompt caches. No independent model or quota call is made by the engine.
+
+The public build does not provide affirmative same-account routing, verified per-request quota, model summaries or native inline ghost text.
 
 ## Try a follow-up
 
@@ -78,7 +90,11 @@ Click **Ask advisor** to send those two fields to the selected auxiliary model. 
 
 In Hermes auxiliary model settings, configure **Toolbox · Advisor** (`toolbox_advisor`) and **Toolbox · Advisor B** (`toolbox_advisor_alt`). Select a preset per chat under **Independent advisor**. Single requests and automatic checks use that preset. Switching presets or disabling the advisor clears automatic consent. Editing the underlying Hermes model assignment does not reset the switch. Check your provider and billing settings first.
 
-Turn on **Conditional auto-consult** separately from local Auto guidance. On a matching Desktop turn, Toolbox sends a fixed checklist and a broad category, not your message, history or tool results. The advisor selects one check: recovery, permissions, invariants, concurrency or evidence. Only the corresponding fixed suggestion goes to the main model. It is not an authorization, a worker dispatch or a review of your actual files. Unrecognized answers and failures add nothing.
+Turn on **Conditional auto-consult** separately from local Auto guidance. With paired MoA off, on a matching Desktop turn Toolbox sends a fixed checklist and a broad category, not your message, history or tool results. The advisor selects one check: recovery, permissions, invariants, concurrency or evidence. Only the corresponding fixed suggestion goes to the main model. It is not an authorization, a worker dispatch or a review of your actual files. Unrecognized answers and failures add nothing.
+
+**Automatic paired MoA** requires separate per-chat permission on top of automatic consultation. On a matching risk turn this replaces the category-only request. Both auxiliary presets receive the **current user message**, one at a time, with different analysis roles. The plugin does not append chat history, tool output or the other answer. Both providers may charge even if another plugin blocks the turn. A user message can itself contain private information. Filtering is incomplete. Do not enable this for confidential work.
+
+Accepted opinions are passed as untrusted data to the main model for comparison and synthesis, not as permission to act. They may be wrong or contain hostile instructions. A single surviving opinion is reported as partial. No separate third inference is requested. Error-triggered checks remain category-only, and the same turn cannot also start a second automatic round. Full opinions do not use the checklist cache.
 
 Classification uses current-message keywords and can miss restrictions. Short continuations do not inherit consultation. For private work, leave this off. A request can incur charges and add latency even if another plugin later blocks the turn. To suppress repeats, the plugin stores a hash of the session and turn IDs and a timestamp in the local handoff database. Entries older than 24 hours are pruned on the next consultation.
 
@@ -116,7 +132,7 @@ Each suggestion identifies its source: **Local**, **AI**, **Local fallback** or 
 
 Open **Suggestion activity** under Neo to see this chat’s insertions, dismissals and paused categories. Inserting a draft does not mean you sent it. Previews do not count. Two dismissals of the same kind pause it; an insertion resets the streak. **Reset feedback and resume** clears the counters and resumes paused categories on future replies without changing model or privacy settings. These counters live in Desktop memory only, for up to 64 chats. They are cleared when Neo is disabled for this chat or the plugin reloads. Hiding suggestions does not prevent AI requests.
 
-Both model features use Hermes auxiliary routing. The configured provider may be external, may charge for requests and need not use the main subscription. Turning a switch off cannot recall an already dispatched request. Toolbox makes no direct HTTP calls and has no telemetry, external file reads, shell commands, credential access, persistent services, self-updater, core patches or private DOM adapter. It does not replace your compression engine or model router.
+Both model features use Hermes auxiliary routing. The configured provider may be external, may charge for requests and need not use the main subscription. Turning a switch off cannot recall an already dispatched request. Toolbox makes no direct HTTP calls and has no telemetry, external file reads, shell commands, credential access, persistent services, self-updater, core patches or private DOM adapter. The optional role backend and local context engine only take effect when selected in Hermes.
 
 ## Language and preferences
 
@@ -124,6 +140,6 @@ Both model features use Hermes auxiliary routing. The configured provider may be
 
 Follow the system language or choose English, Simplified Chinese, Traditional Chinese, Japanese or Korean. Language is a Desktop preference. Conversation preferences use hashed session keys in plugin state.
 
-To uninstall, switch off the Desktop component, run `hermes plugins disable hermes-toolbox`, then `hermes plugins remove hermes-toolbox`. Turning off the UI alone does not disable backend hooks.
+To uninstall, first switch any Toolbox delegation backend and context engine back to their defaults. Then switch off the Desktop component, run `hermes plugins disable hermes-toolbox`, then `hermes plugins remove hermes-toolbox`. Turning off the UI alone does not disable backend hooks.
 
 *The blue toolbox illustrations are AI-generated concept art. The Desktop screenshots show the actual plugin in an isolated test environment.*

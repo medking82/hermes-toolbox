@@ -1,6 +1,12 @@
 // Exercise the actual Desktop feedback helpers without a provider or chat history.
 const assert=require('node:assert/strict'),fs=require('node:fs')
 const src=fs.readFileSync(__dirname+'/../desktop/plugin.js','utf8')
+const quotaStart=src.indexOf('function quotaLines('),quotaEnd=src.indexOf('  function Quota(')
+assert.ok(quotaStart>0 && quotaEnd>quotaStart)
+const quota=Function(src.slice(quotaStart,quotaEnd)+';return quotaLines')()
+assert.deepEqual(quota({lines:['Account limits','5h: 40% used','user@example.org 50%','Weekly: 100% used'],nous_lines:['other 99%']}),['5h: 40% used','Weekly: 100% used'])
+assert.deepEqual(quota({lines:['unknown',null,3,'12% https://invalid/']}),[])
+assert.deepEqual(quota(null),[])
 const state={sid:'a'}
 const start=src.indexOf('  const dismissed='),end=src.indexOf('  async function refresh()')
 assert.ok(start>0 && end>start)
