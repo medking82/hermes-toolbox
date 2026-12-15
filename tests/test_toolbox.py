@@ -35,6 +35,13 @@ class Contract(unittest.TestCase):
         self.hooks['pre_llm_call'](**event)
         self.hooks['post_llm_call'](**event,assistant_response=text)
 
+    def test_version_handshake_is_read_only(self):
+        version = self.call()['toolbox_version']
+        self.assertIn('version: '+version+'\n', (ROOT/'plugin.yaml').read_text())
+        self.assertIn("version:'"+version+"'", (ROOT/'desktop/plugin.js').read_text())
+        self.assertFalse(self.data)
+        self.send.assert_not_called()
+
     def test_first_send(self):
         draft=self.rpc['draft']
         for bad in ({'ai':True},{'neo':1},{'model':'x'},{}):
@@ -65,6 +72,50 @@ class Contract(unittest.TestCase):
         self.assertFalse(self.call(name='ai',value='true').get('available'))
         self.assertFalse(self.call('predict',text='arbitrary draft').get('available'))
         self.send.assert_not_called()
+
+    def test_auto_guidance_inherits_risk_for_short_continuation_without_dispatch(self):
+        self.set('auto',True)
+        history=[{'role':'user','content':'Deploy the database migration safely'},
+                 {'role':'assistant','content':'I will inspect it.'},
+                 {'role':'user','content':'continue'}]
+        message=self.hooks['pre_llm_call'](session_id='a',turn_id='two',user_message='continue',conversation_history=history)
+        self.assertIn('original request',message)
+        self.assertIn('review',message.lower())
+        self.assertEqual(self.call('collaboration')['guidance'],'risk')
+        self.assertEqual(self.call('collaboration')['delegation'],'unobserved')
+        self.send.assert_not_called()
+        self.set('auto',False)
+        self.assertFalse(self.hooks['pre_llm_call'](session_id='a',turn_id='three',user_message='continue',conversation_history=history))
+
+    def test_delegation_observation_requires_matching_turn_and_never_claims_quality(self):
+        self.set('delegate',True)
+        self.hooks['pre_llm_call'](session_id='a',turn_id='one')
+        post=self.hooks['post_tool_call']
+        post(session_id='a',turn_id='old',tool_name='delegate_task',status='success')
+        self.assertEqual(self.call('collaboration')['delegation'],'unobserved')
+        post(session_id='a',turn_id='one',tool_name='delegate_task',status='error')
+        self.assertEqual(self.call('collaboration')['delegation'],'error')
+        post(session_id='a',turn_id='one',tool_name='delegate_task',status='ok')
+        self.assertEqual(self.call('collaboration')['delegation'],'returned')
+        post(session_id='a',turn_id='one',tool_name='delegate_task',status=None)
+        self.assertEqual(self.call('collaboration')['delegation'],'returned')
+        self.assertNotIn('quality',self.call('collaboration'))
+
+    def test_nontext_history_boundary(self):
+        self.set('auto',True)
+        history=[{'role':'user','content':'Deploy production'}, {'role':'user','content':[{'type':'text','text':'Write a poem'}]}]
+        self.assertFalse(self.hooks['pre_llm_call'](session_id='a',turn_id='two',user_message='continue',conversation_history=history))
+
+    def test_auto_is_session_scoped_and_stops_at_new_request(self):
+        self.set('auto',True)
+        start=self.hooks['pre_llm_call']
+        history=[{'role':'user','content':'Deploy production'}, {'role':'user','content':'Write a poem'}, {'role':'user','content':'continue'}]
+        self.assertFalse(start(session_id='a',turn_id='one',user_message='continue',conversation_history=history))
+        self.assertFalse(start(session_id='b',turn_id='one',user_message='Deploy production',conversation_history=[]))
+        self.assertEqual(self.call('collaboration',sid='b')['guidance'],'none')
+        post=self.hooks['post_tool_call']
+        post(session_id='a',turn_id='one',tool_name='delegate_task',status='unknown')
+        self.assertEqual(self.call('collaboration')['delegation'],'unobserved')
 
     def test_ai(self):
         self.set('neo',True); self.set('ai',True)

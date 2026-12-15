@@ -1,10 +1,23 @@
-import { host, COMPOSER_AREAS, ToggleRow, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
+const { host, COMPOSER_AREAS, ToggleRow, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent }=sdk
+const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
+const release={version:'2.0.0-beta.4'}
+const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  doctor:['System check','系统检查','系統檢查','システム診断','시스템 점검'],
+  retry:['Check again','重新检查','重新檢查','再確認','다시 확인'],
+  match:['Desktop and backend match','前后端版本一致','前後端版本一致','前後のバージョンが一致','프런트엔드와 백엔드 버전 일치'],
+  mismatch:['Version mismatch. Update both components and restart.','版本不一致，请更新两端并重启。','版本不一致，請更新兩端並重新啟動。','バージョンが異なります。両方を更新して再起動してください。','버전 불일치. 양쪽 모두 업데이트하고 다시 시작하세요.'],
+  activity:['Input activity API available','输入活动接口可用','輸入活動介面可用','入力イベント API 利用可','입력 이벤트 API 사용 가능'],
+  fallback:['Basic mode: no input events','基础模式：无输入事件','基本模式：無輸入事件','基本モード：入力イベントなし','기본 모드: 입력 이벤트 없음'],
+  legacy:['Legacy Neo enabled. Disable it in Manage plugins.','旧版 Neo 已启用，请在插件管理中关闭。','舊版 Neo 已啟用，請在外掛管理中關閉。','旧 Neo が有効です。プラグイン管理で無効にしてください。','이전 Neo가 켜져 있습니다. 플러그인 관리에서 꺼 주세요.'],
+  unknown:['Not verified','未核实','未核實','未確認','미확인'],
+  backend:['Backend','后端','後端','バックエンド','백엔드'],
   team:['Collaboration','协作','協作','共同作業','협업'],
   first:['Applies on first send. AI suggestions stay off.','首条消息发送时生效。AI 预测保持关闭。','首則訊息送出時生效。AI 預測保持關閉。','初回送信時に適用。AI 提案はオフのままです。','첫 전송 시 적용됩니다. AI 제안은 꺼져 있습니다.'],
   manual:['Ask manually in Toolbox settings. Charges may apply.','在工具箱设置中手动咨询，可能计费。','在工具箱設定中手動諮詢，可能計費。','設定から手動で相談します。課金の可能性があります。','설정에서 직접 요청합니다. 비용이 발생할 수 있습니다.'],
@@ -27,6 +40,14 @@ const labels={
   evidence:['Observations, without conclusions','观察证据，不附结论','觀察證據，不附結論','結論を含めない観測結果','결론을 제외한 관찰 결과'],
   ask:['Ask advisor','咨询顾问','諮詢顧問','相談する','자문 요청'],
   delegate:['Delegation guidance','委派指引','委派指引','委任ガイド','위임 지침'],
+  autoRisk:['Auto · Risk guidance','Auto · 风险提示','Auto · 風險提示','自動 · リスク案内','자동 · 위험 안내'],
+  autoDesc:['Local keyword check, including short continuations. Guidance only; no automatic model call or tool dispatch.','本地关键词检查，包括简短续语。只提供指引，不自动调用模型或委派工具。','本機關鍵詞檢查，包括簡短續語。只提供指引，不自動呼叫模型或委派工具。','短い続きも含めローカルで検査。案内のみでモデルやツールを自動実行しません。','짧은 후속 메시지도 로컬 검사합니다. 안내만 하며 모델이나 도구를 자동 호출하지 않습니다.'],
+  unobserved:['Delegation not observed','委派未观察到','未觀察到委派','委任は未観測','위임 관측 안 됨'],
+  returned:['Delegation tool returned; outcome not verified','委派工具已返回；效果未核实','委派工具已返回；效果未核實','委任ツールが返却、結果は未確認','위임 도구 반환; 결과 미검증'],
+  toolError:['Delegation tool blocked or errored','委派工具被阻止或出错','委派工具遭阻止或出錯','委任ツールがブロックまたはエラー','위임 도구 차단 또는 오류'],
+  riskGuidance:['Risk guidance added to last turn','上一轮已加入风险指引','上一輪已加入風險指引','前のターンにリスク案内を追加','이전 턴에 위험 안내 추가'],
+  manualGuidance:['Delegation guidance added to last turn','上一轮已加入委派指引','上一輪已加入委派指引','前のターンに委任案内を追加','이전 턴에 위임 안내 추가'],
+  noGuidance:['No guidance added to last turn','上一轮未加入指引','上一輪未加入指引','前のターンに案内なし','이전 턴에 안내 없음'],
   guide:['Guide native delegation on independent tasks. Does not enable tools or override models.','提示主模型按任务独立性使用原生委派，不启用额外工具或覆盖模型。','提示主模型依任務獨立性使用原生委派，不啟用額外工具或覆寫模型。','独立した作業の標準委任を案内。ツールやモデルを変更しません。','독립 작업의 기본 위임을 안내합니다. 도구나 모델을 변경하지 않습니다.'],
   failure:['How can I reproduce the failure?','怎样复现这个问题？','怎樣重現這個問題？','どうすれば再現できますか？','어떻게 재현할 수 있나요?'],
   verify:['Which claim is still unverified?','还有哪一点没有验证？','還有哪一點沒有驗證？','未検証の点は何ですか？','검증하지 않은 부분은 무엇인가요?'],
@@ -49,7 +70,7 @@ const control={background:'var(--ui-bg-primary)',color:'inherit',border:'1px sol
 const call=(sid,method,params={})=>host.request(`plugin.${id}.${method}`,{session_id:sid,...params},20000)
 const current=sid=>host.state.focusedSessionId.get()===sid && host.state.connectionId.get()==='local' && host.state.profile.get()==='default' && host.state.focusedSessionProfile.get()==='default'
 
-export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.2',register(ctx){
+export default {id,name:'Hermes Toolbox',version,register(ctx){
   const listeners=new Set()
   let state={},language=ctx.storage.get('language','auto'),seq=0,disposed=false
   function update(patch){state={...state,...patch};for(const fn of listeners)fn(state)}
@@ -124,7 +145,8 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.2',register(ctx){
       checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
     return h(Popover,{modal:true},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'))),
       h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(365px,85vw)',padding:14,maxHeight:'70vh',overflowY:'auto'}},
-        !sid&&h('small',{style:muted},t('first')),row('neo'),row('advisor','manual'),row('delegate','guide')))
+        !sid&&h('small',{style:muted},t('first')),row('neo'),row('advisor','manual'),
+        h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:!!cfg?.auto,disabled:!!box.saving,onChange:v=>change('auto',v)}),row('delegate','guide')))
   }
   function Advisor({sid,t}){
     const [q,setQ]=useState(''),[facts,setFacts]=useState(''),[answer,setAnswer]=useState(''),[working,setWorking]=useState(false)
@@ -157,40 +179,110 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.2',register(ctx){
     return h('div',{style:stack},h('input',{style:control,'aria-label':t('test'),placeholder:t('test'),autoComplete:'off',spellCheck:false,onInput:input}),
       h('small',{style:muted},t('frame')+' · '+sorted.length+(sorted.length?` · P50 ${percentile(.5)} ms · P95 ${percentile(.95)} ms`:'')))
   }
+  function Doctor({t,sid,cfg,saving}){
+    const [agent,setAgent]=useState(null),[run,setRun]=useState(0)
+    const [backend,setBackend]=useState(null),[opened,setOpened]=useState(false)
+    const decisions=useValue(host.pluginDecisions)
+    useEffect(()=>{
+      let live=true
+      setAgent(null);setBackend(null)
+      if(!opened || !sid || !current(sid) || host.state.gateway.get()!=='open')return
+      call(sid,'settings').then(result=>{
+        if(live && current(sid) && result?.available)setBackend(result.toolbox_version)
+      }).catch(()=>{})
+      host.status().then(info=>{
+        if(live && current(sid))setAgent(info?.version)
+      }).catch(()=>{})
+      return ()=>{live=false}
+    },[sid,!!cfg,opened,run])
+    return h('details',{'data-toolbox-doctor':'',style:control,onToggle:e=>setOpened(e.currentTarget.open)},
+      h('summary',{style:{cursor:'pointer'}},t('doctor')),
+      h('div',{style:{...stack,...muted,paddingTop:8}},
+        h('div',null,`Hermes ${agent||t('unknown')} · Toolbox ${version} · ${t('backend')} ${backend||t('unknown')}`),
+        h('div',{role:'status'},!backend?t('unknown'):backend===version?t('match'):t('mismatch')),
+        h('div',null,'Neo · ',t(overlay?'activity':'fallback')),
+        decisions['neo-next-prompt']===true && h('strong',null,t('legacy')),
+        h('button',{style:control,disabled:saving,onClick:()=>setRun(n=>n+1)},t('retry'))))
+  }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
     const [box,t]=useBox(),{sid,cfg,saving,error,notice}=box
+    const busy=useValue(host.state.busy),[collab,setCollab]=useState(null)
+    useEffect(()=>{
+      let active=true
+      setCollab(null)
+      if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error'].includes(r?.delegation))setCollab(r)}).catch(()=>{})
+      return ()=>{active=false}
+    },[sid,busy,cfg?.auto,cfg?.delegate])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:control,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{value:'auto'},t('auto')),locales.map((v,j)=>h('option',{key:v,value:v},names[j])))),
+      h(Doctor,{t,sid,cfg,saving}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
           toggle('ai','consent'),cfg.ai && h('div',{style:stack},h('label',null,t('budget'),' ',h('select',{style:control,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
           h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · '))),
-        toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),toggle('delegate','guide'),
+        toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),
+        h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
+        toggle('delegate','guide'),collab && h('div',{style:stack},
+          h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
+          h('small',{role:'status',style:muted},t(collab.delegation==='returned'?'returned':collab.delegation==='error'?'toolError':'unobserved'))),
         h(ToggleRow,{wide:true,label:t('typing'),description:t('scope'),checked:diagnose,onChange:setDiagnose}),
         diagnose && h(Typing,{t,key:sid})))
   }
-  function Strip(){
+  // Only a focused, docked chat may authorize its own strip. No draft is cached.
+  function Activity(){
+    const [allowed,setAllowed]=useState(null)
+    const {sessionId,focused,busy,scrolledUp,onActivity,composer}=sdk.useChatOverlay(allowed?38:0)
+    const [{sid,proposal}]=useBox()
+    const valid=useRef(null)
+    useEffect(()=>{
+      if(!proposal || sessionId!==sid || !focused || busy || scrolledUp || !current(sid))return
+      let revision=0,delay
+      const check=async()=>{
+        const ticket=++revision
+        try{
+          const empty=await host.composer.getDraft(sid)===''
+          if(ticket===revision && empty && current(sid) && state.proposal===proposal){
+            valid.current=proposal;setAllowed(proposal)
+          }
+        }catch{/* Keep the suggestion hidden when the editor is unavailable. */}
+      }
+      const hide=()=>{
+        revision++;clearTimeout(delay)
+        valid.current=null;setAllowed(null)
+      }
+      const off=onActivity(event=>{
+        if(event.type!=='input')return
+        hide();delay=setTimeout(check,100)
+      })
+      check()
+      return ()=>{off();hide()}
+    },[sessionId,sid,proposal,focused,busy,scrolledUp,onActivity])
+    if(!proposal || allowed!==proposal || sessionId!==sid || !focused || busy || scrolledUp)return null
+    return h('div',{style:{position:'absolute',left:composer.left,top:Math.max(0,composer.top-36),width:composer.width}},h(Strip,{valid}))
+  }
+  function Strip({valid}={}){
     const [box,t]=useBox(),{sid,proposal,cfg}=box
     const busy=useValue(host.state.busy),focused=useValue(host.state.focusedSessionId)
     const inserting=useRef(false)
     if(!cfg?.neo || !proposal || busy || focused!==sid || !current(sid))return null
+    const eligible=()=>!disposed && current(sid) && !host.state.busy.get() && proposal===state.proposal && (!overlay || valid?.current===proposal)
     const text=proposal.hint || t(proposal.intent)
     async function accept(){
-      if(inserting.current || !current(sid) || proposal!==state.proposal)return
+      if(inserting.current || !eligible())return
       inserting.current=true
       try{
         const draft=await host.composer.getDraft(sid)
-        if(!current(sid)||host.state.busy.get()||proposal!==state.proposal)return
+        if(!eligible())return
         if(draft!==''){update({notice:{status:'draft'},proposal:null});return}
         const inserted=await host.composer.insertText(sid,text,{mode:'inline'})
         if(proposal===state.proposal)update(inserted?{proposal:null}:{notice:{status:'error'},proposal:null})
       }catch{if(proposal===state.proposal)update({notice:{status:'error'},proposal:null})}
       finally{inserting.current=false}
     }
-    return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted}},
+    return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted,...(overlay?{...control,padding:'3px 9px',pointerEvents:'auto'}:{})}},
       h('span',null,proposal.sample?t('preview'):'Neo'),h('button',{onClick:accept,title:text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:1}},text),
       h('button',{'aria-label':t('dismiss'),onClick:()=>update({proposal:null}),style:{padding:'2px 8px'}},'×'))
   }
@@ -220,7 +312,8 @@ export default {id,name:'Hermes Toolbox',version:'2.0.0-beta.2',register(ctx){
   ctx.registerSettingsPage({id:'settings',title:'Hermes Toolbox',render:Panel})
   ctx.register({id:'team',area:COMPOSER_AREAS.actions,render:Team})
   ctx.register({id:'first',area:COMPOSER_AREAS.middleware,data:{handler:prepare}})
-  ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:Strip})
+  if(overlay)ctx.register({id:'activity',area:sdk.CHAT_OVERLAY_AREA,render:Activity})
+  else ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:Strip})
   // New chat clears the selection before resolving the model. Resolution itself
   // must not discard the user's choices made while the model was loading.
   const navigated=()=>update({})
