@@ -1,5 +1,6 @@
 """Offline contracts for the single catalog package; no provider traffic."""
 import importlib.util
+import json
 import threading
 import unittest
 from pathlib import Path
@@ -101,6 +102,59 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call('collaboration')['delegation'],'returned')
         self.assertNotIn('quality',self.call('collaboration'))
 
+    def test_batch_receipt(self):
+        self.set('auto',True)
+        start=self.hooks['pre_llm_call']
+        event=dict(session_id='a',turn_id='one',tool_name='delegate_task',tool_call_id='call')
+        self.assertIn('toolbox-after',start(**event,user_message='跨模块重构'))
+        row=dict(task_index=0,model='example-1',status='completed',summary='private content',exit_reason='completed',truncated=False)
+        args={'tasks':[{'goal':'inspect'}]}
+        def result(rows,**extra):
+            return self.hooks['transform_tool_result'](**event,args=args,status='ok',duration_ms=123,
+                result=json.dumps(dict(results=rows,**extra)))
+        for rows in ([],[row,row],[dict(row,truncated=True)],[dict(row,exit_reason='max_iterations')],
+                     [dict(row,summary_truncated=True)],[dict(row,schema_valid=False)]):
+            self.assertIsNone(result(rows))
+        self.assertIsNone(result([row],error='timeout'))
+        token=json.loads(result([row]))['toolbox_receipt']
+        self.hooks['post_tool_call'](**event,args=args,status='ok')
+        report=self.call('collaboration')
+        self.assertEqual(report['delegation'],'complete')
+        self.assertEqual(report['models'],['example-1'])
+        self.assertEqual(report['ms'],123)
+        self.assertNotIn('private content',str(report))
+        self.assertNotIn(token,str(report))
+        gate=self.hooks['pre_tool_call']
+        def after(value,sid='a',turn='one'):
+            return gate(session_id=sid,turn_id=turn,tool_name='delegate_task',
+                        args={'tasks':[dict(goal='follow',context='[toolbox-after:'+value+'] checked line 4')]})
+        self.assertIsNone(after(token))
+        for v in (after('bad'),after(token,'b'),after(token,turn='two')):
+            self.assertEqual(v['action'],'block')
+        self.set('auto',False)
+        self.assertEqual(after(token)['action'],'block')
+        self.send.assert_not_called()
+
+    def test_explicit_limits(self):
+        self.set('delegate',True)
+        self.set('auto',True)
+        for text in ('不要使用任何子代理，重构', '请勿自动委派，部署', 'Work locally. Refactor',
+                     'Never use sub-agents for migration', 'Do not delegate. Deploy'):
+            self.assertFalse(self.hooks['pre_llm_call'](session_id='a',turn_id='one',user_message=text))
+        self.assertFalse(self.hooks['pre_llm_call'](session_id='a',turn_id='two',user_message='继续',
+                         conversation_history=[{'role':'user','content':'禁止委派，重构'}]))
+
+    def test_background_and_control(self):
+        self.set('delegate',True)
+        self.hooks['pre_llm_call'](session_id='a',turn_id='one')
+        post=self.hooks['post_tool_call']
+        for action in ['spawn','list']:
+            post(session_id='a',turn_id='one',tool_name='delegate_task',args={'action':action},status='ok',
+                 result='{"status":"dispatched","delegation_id":"private"}' if action=='spawn' else '{}')
+        self.assertEqual(self.call('collaboration')['delegation'],'dispatched')
+        self.assertNotIn('private',str(self.call('collaboration')))
+        self.assertFalse(self.hooks['pre_llm_call'](session_id='a',turn_id='two',user_message='不得自动委派，跨模块重构'))
+
     def test_nontext_history_boundary(self):
         self.set('auto',True)
         history=[{'role':'user','content':'Deploy production'}, {'role':'user','content':[{'type':'text','text':'Write a poem'}]}]
@@ -116,6 +170,28 @@ class Contract(unittest.TestCase):
         post=self.hooks['post_tool_call']
         post(session_id='a',turn_id='one',tool_name='delegate_task',status='unknown')
         self.assertEqual(self.call('collaboration')['delegation'],'unobserved')
+
+    def test_neo_prefers_open_work(self):
+        self.set('neo',True)
+        for reply,expected in [('最初构建失败。已修复，所有测试通过。',None),
+                               ('Tests failed earlier. All tests now pass.',None),
+                               ('本机测试通过，尚未在 macOS 验证。','platform'),
+                               ('已推送，PR 尚未合并，等待审核。','prStatus'),
+                               ('修复完成，尚未运行回归测试。','regress'),
+                               ('单元测试通过。部署失败。','failure'),
+                               ('No errors. All tests passed.',None),
+                               ('没有失败，全部通过。',None)]:
+            self.turn(reply)
+            self.assertEqual(self.call('predict')['intent'],expected,reply)
+        self.send.assert_not_called()
+
+    def test_neo_rejects_echo(self):
+        self.set('neo',True);self.set('ai',True)
+        self.send.return_value.text='What should I do next?'
+        self.turn('Tests have not been run. What should I do next?')
+        result=self.call('predict')
+        self.assertNotIn('hint',result)
+        self.assertEqual(result['intent'],'regress')
 
     def test_ai(self):
         self.set('neo',True); self.set('ai',True)

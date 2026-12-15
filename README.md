@@ -1,8 +1,8 @@
-# Hermes Toolbox · 2.0.0-beta.4 candidate
+# Hermes Toolbox · 2.0.0-beta.5 candidate
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
-One community plugin for **Hermes Desktop 1.0.3 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. This beta supports the local default profile only.
+One community plugin for **Hermes Desktop 1.0.4 or later**. Get a follow-up suggestion, check a claim against evidence, or measure input latency. All features start off. This beta supports the local default profile only.
 
 ## Get started
 
@@ -18,7 +18,13 @@ Open **Collaboration** beside the composer before sending a message. Select loca
 
 **Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Toolbox does not itself dispatch a worker, change a route or enable tools.
 
-The settings page reports whether guidance was added for the last observed turn and whether a matching `delegate_task` tool return was observed, blocked or errored. A returned tool call does not establish a successful child, useful review, improved quality or savings. Status is in memory and can be unknown after restart; it stores no tool arguments, results or conversation text. Other delegation methods are not observed.
+Auto also recognizes refactoring, porting and state-machine work. For example, “refactor these two modules” can trigger a reminder, while “write a poem” does not. Explicit requests to work locally take priority. Keyword detection is not a permission boundary.
+
+On a guided turn, Settings shows the latest observed `delegate_task` spawn, model names if reported and tool elapsed time. Background dispatch is not completion: the time shown is for the call, not the background job. The plugin does not follow background workers or infer that their work was adopted.
+
+**Optional dependencies.** Toolbox inspects native tool arguments and results locally. For a full synchronous batch with successful, non-truncated summaries, it adds a random `toolbox_receipt` to the model-facing result. To declare a dependency, start the next task’s context with `[toolbox-after:ID]` using that receipt. The pre-tool hook rejects invalid or stale declarations. Unmarked tasks are unaffected. No receipt proves correctness: inspect the underlying evidence before relying on it. This is a workflow check, not a sandbox. If hooks are unavailable or another plugin replaces the result first, keep dependent work local.
+
+The plugin keeps status, model names, elapsed time, call identifiers and up to 16 receipts for the current guided turn in memory. It does not retain task text or summaries in this record. Changing either guidance switch clears the record. Hermes itself may retain tool messages and receipt IDs in normal session history.
 
 When you send, the plugin places a random, single-use identifier in the model-facing copy of the message. The main model may see this identifier. It contains no settings or credentials. The local plugin keeps the selected switches in memory for up to two minutes and consumes the identifier on the first turn. A fresh chat starts with all switches off.
 
@@ -28,15 +34,15 @@ This candidate does not implement account-bound subscription advisors, worker mo
 
 ![Think Ahead with Neo. Click a suggestion to fill your draft.](docs/02-neo.jpg)
 
-After a reply, local rules look for a failure, an unverified claim, a choice or a completed task. Click the suggestion to fill an empty draft. Edit it before sending or dismiss it with ×. Toolbox never sends the message for you.
+After a reply, local rules look for a failure, an unverified claim, a choice or a pending check. Click the suggestion to fill an empty draft. Edit it before sending or dismiss it with ×. Toolbox never sends the message for you.
 
-On Desktop 1.0.4 the suggestion sits above the focused docked composer. Typing hides it so native history completion can take over. Clearing the draft can bring the same suggestion back without another model request. It stays hidden while you scroll up or float the composer. On 1.0.3 the strip remains below the composer and checks for an empty draft on click.
+On Desktop 1.0.4 the suggestion sits above the focused docked composer. Typing hides it so native history completion can take over. Clearing the draft can bring the same suggestion back without another model request. It stays hidden while you scroll up or float the composer. Local rules look for unresolved testing, platform and review steps near the end of a reply. They can stay silent after a successful fix. This is an empty-draft suggestion, not inline completion as you type.
 
 Open **Settings → Plugins → Hermes Toolbox → System check** to compare the Desktop plugin and backend versions, see the reported Hermes version and check for the input activity API. An explicit enable decision for the legacy Neo plugin triggers a warning. This is not an inventory of running plugins or a test of model access or compression.
 
 **Desktop screenshot:** The preview uses a fixed example, not a live AI response.
 
-![English preview below the composer: How can I reproduce the failure?](docs/strip.png)
+![English preview above the composer: How can I reproduce the failure?](docs/strip.png)
 
 ## Check a claim
 

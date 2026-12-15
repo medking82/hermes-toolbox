@@ -31,6 +31,13 @@ plugins:
   enabled: [hermes-toolbox]
 `)
     fs.cpSync(process.env.TOOLBOX_SOURCE || path.resolve(source,'..'),path.join(base,'plugins/hermes-toolbox'),{recursive:true})
+    if(!fresh){
+      const probe=path.join(base,'desktop-plugins/theme-probe')
+      fs.mkdirSync(probe,{recursive:true})
+      fs.writeFileSync(path.join(probe,'plugin.js'),`import {useTheme,COMPOSER_AREAS} from '@hermes/plugin-sdk'
+        function Probe(){globalThis.__testAppearance=useTheme();return null}
+        export default {id:'theme-probe',name:'Theme probe',register(ctx){ctx.register({id:'probe',area:COMPOSER_AREAS.actions,render:Probe})}}`)
+    }
     const env = {HOME:root, HERMES_HOME:base, HERMES_DESKTOP_USER_DATA_DIR:path.join(root,'data'),
       OPENAI_API_KEY:crypto.randomUUID(),
       HERMES_DESKTOP_PYTHON:process.env.HERMES_DESKTOP_PYTHON, HERMES_DESKTOP_IGNORE_EXISTING:'1', HERMES_DESKTOP_ISOLATED_BACKEND:'1',
@@ -110,6 +117,30 @@ plugins:
       await toggle('输入性能诊断').click()
       await expect(probe).toHaveCount(0)
       await toggle('Neo · 下一句建议').click()
+      await expect(toggle('AI 预测')).not.toBeChecked()
+      await toggle('AI 预测').click()
+      await expect(page.locator('select:visible').filter({has:page.locator('option[value="2048"]')})).toHaveCount(1)
+      const previous=await page.evaluate(()=>globalThis.__testAppearance.mode)
+      for(const mode of ['dark','light']){
+        await page.evaluate(m=>globalThis.__testAppearance.setMode(m),mode)
+        await page.waitForFunction(m=>getComputedStyle(document.documentElement).colorScheme===m,mode,{timeout:5000})
+        const menus=await page.locator('select:visible').evaluateAll((nodes,m)=>nodes.flatMap(node=>[node,...node.options]).map(el=>{
+          const css=getComputedStyle(el),ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true})
+          const lum=color=>{
+            ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1)
+            const rgba=ctx.getImageData(0,0,1,1).data
+            if(rgba[3]!==255)return NaN
+            return rgba.slice(0,3).reduce((s,v,i)=>s+[.2126,.7152,.0722][i]*(v<=10?v/3294.6:((v/255+.055)/1.055)**2.4),.05)
+          }
+          const a=lum(css.backgroundColor),b=lum(css.color)
+          return css.colorScheme===m && (m==='light'?a/b:b/a)>=4.5
+        }),mode)
+        expect(menus.length).toBeGreaterThan(5)
+        expect(menus.every(Boolean)).toBe(true)
+        if(proof)await page.screenshot({path:path.join(proof,`menus-${mode}.png`)})
+      }
+      await page.evaluate(m=>globalThis.__testAppearance.setMode(m),previous)
+      await toggle('AI 预测').click()
       await expect(toggle('AI 预测')).not.toBeChecked()
       await toggle('独立顾问').click()
       await expect(page.getByRole('button',{name:'咨询顾问'})).toBeDisabled()

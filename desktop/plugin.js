@@ -4,11 +4,16 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'2.0.0-beta.4'}
+const release={version:'2.0.0-beta.5'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  platform:['Which checks are still missing on the other platform?','另一个平台还缺哪些验证？','另一個平台還缺哪些驗證？','別の環境で未確認の項目は？','다른 플랫폼에서 아직 확인하지 않은 항목은 무엇인가요?'],
+  prStatus:['What is still blocking approval or merge?','审核或合并还卡在哪一步？','審核或合併還卡在哪一步？','レビューやマージを妨げている点は？','승인이나 병합을 막는 문제가 무엇인가요?'],
+  regress:['Which regression test would catch this issue?','哪项回归测试能复现原问题？','哪項回歸測試能重現原問題？','元の問題を再現できる回帰テストは？','기존 문제를 재현할 회귀 테스트는 무엇인가요?'],
+  dispatched:['Background work dispatched; final result unknown','已派发后台任务，最终结果未知','已派發背景工作，最終結果未知','バックグラウンドで開始、結果未確認','백그라운드 작업 시작, 결과 미확인'],
+  complete:['Batch returned in full; verify the findings','批次已完整返回，结论待核实','批次已完整回傳，結論待核實','全件返却、内容は要確認','전체 결과 수신, 내용 검증 필요'],
   doctor:['System check','系统检查','系統檢查','システム診断','시스템 점검'],
   retry:['Check again','重新检查','重新檢查','再確認','다시 확인'],
   match:['Desktop and backend match','前后端版本一致','前後端版本一致','前後のバージョンが一致','프런트엔드와 백엔드 버전 일치'],
@@ -67,6 +72,7 @@ const labels={
 const stack={display:'grid',gap:10,minWidth:0,overflowWrap:'anywhere'}
 const muted={color:'var(--ui-text-secondary)',fontSize:12,lineHeight:1.6}
 const control={background:'var(--ui-bg-primary)',color:'inherit',border:'1px solid var(--ui-stroke-secondary)',borderRadius:8,padding:'7px 10px',minWidth:0}
+const menu={...control,background:'var(--ui-bg-elevated)',color:'var(--ui-base)',colorScheme:'inherit'}
 const call=(sid,method,params={})=>host.request(`plugin.${id}.${method}`,{session_id:sid,...params},20000)
 const current=sid=>host.state.focusedSessionId.get()===sid && host.state.connectionId.get()==='local' && host.state.profile.get()==='default' && host.state.focusedSessionProfile.get()==='default'
 
@@ -211,23 +217,24 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     useEffect(()=>{
       let active=true
       setCollab(null)
-      if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error'].includes(r?.delegation))setCollab(r)}).catch(()=>{})
+      if(sid && current(sid))call(sid,'collaboration').then(r=>{if(active && current(sid) && ['unobserved','returned','error','dispatched','complete'].includes(r?.delegation))setCollab({...r,sid})}).catch(()=>{})
       return ()=>{active=false}
     },[sid,busy,cfg?.auto,cfg?.delegate])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
-    return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:control,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
-      h('option',{value:'auto'},t('auto')),locales.map((v,j)=>h('option',{key:v,value:v},names[j])))),
+    return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
+      h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
       h(Doctor,{t,sid,cfg,saving}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
-          toggle('ai','consent'),cfg.ai && h('div',{style:stack},h('label',null,t('budget'),' ',h('select',{style:control,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{key:v,value:v},v)))),toggle('reuse')),
+          toggle('ai','consent'),cfg.ai && h('div',{style:stack},h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
           h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · '))),
         toggle('advisor'),cfg.advisor && h(Advisor,{sid,t,key:sid}),
         h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
-        toggle('delegate','guide'),collab && h('div',{style:stack},
+        toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
-          h('small',{role:'status',style:muted},t(collab.delegation==='returned'?'returned':collab.delegation==='error'?'toolError':'unobserved'))),
+          h('small',{role:'status',style:muted},[t(collab.delegation==='error'?'toolError':collab.delegation),
+            collab.models?.join(', '),collab.ms!=null?collab.ms+' ms':null].filter(Boolean).join(' · '))),
         h(ToggleRow,{wide:true,label:t('typing'),description:t('scope'),checked:diagnose,onChange:setDiagnose}),
         diagnose && h(Typing,{t,key:sid})))
   }
