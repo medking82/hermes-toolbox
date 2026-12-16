@@ -30,6 +30,11 @@ class Engine(unittest.TestCase):
         self.engine=self.module.LocalContextEngine()
         self.engine.update_model('fixture',10000)
 
+    def test_host_policy_is_opt_in_and_has_no_local_dispatch(self):
+        self.assertEqual(self.engine.subscription_summary_policy, 'same-account-v1')
+        rows = transcript()
+        self.assertIs(self.engine.compress(rows, force=True), rows)
+
     def test_prepare_then_recheck(self):
         rows=transcript();original=deepcopy(rows)
         with patch('socket.socket.connect',side_effect=AssertionError('offline only')):
@@ -76,6 +81,28 @@ class Engine(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertEqual(out[7]['content'],'start 7\npoll 7\n[Previous line repeated 599 more times.]\nERROR 19\npoll 7\n[Previous line repeated 400 more times.]\nexit 7')
         self.assertEqual(rows,original);self.assertEqual(out[-6:],rows[-6:])
+
+    def test_prepared_log_offsets_are_revalidated(self):
+        rows=transcript()
+        for i,row in enumerate(rows):
+            if row['role']=='tool':
+                row['content']=f'start {i}\n'+f'unique poll {i}\n'*800+f'exit {i}'
+        with patch.object(self.module,'groupby',side_effect=AssertionError('premature log scan')):
+            self.engine.on_turn_complete(rows)
+            self.assertIsNone(self.engine.select_context(rows,budget_tokens=1000000))
+        self.assertEqual(self.engine.get_status()['prepared_logs'],0)
+        cold=self.module.LocalContextEngine();cold.update_model('fixture',10000)
+        expected=cold.select_context(rows,budget_tokens=10000)
+        self.assertEqual(expected,self.engine.select_context(rows,budget_tokens=10000))
+        self.assertNotIn('unique poll',repr(vars(self.engine)))
+        self.engine.on_turn_complete(rows)
+        with patch.object(self.module,'groupby',side_effect=AssertionError('repeated scan')):
+            self.assertEqual(expected,self.engine.select_context(rows,budget_tokens=10000))
+        rows[7]['content']=rows[7]['content'].replace('unique poll','UNIQUE FAIL',1)
+        changed=self.engine.select_context(rows,budget_tokens=10000)
+        self.assertIn('UNIQUE FAIL',changed[7]['content'])
+        self.assertEqual(changed,cold.select_context(rows,budget_tokens=10000))
+        self.engine.on_session_reset();self.assertEqual(self.engine.get_status()['prepared_logs'],0)
 
     def test_no_elision_without_equal_source(self):
         rows=transcript()

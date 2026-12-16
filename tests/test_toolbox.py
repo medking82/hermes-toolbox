@@ -18,6 +18,42 @@ with patch.dict(sys.modules,{'toolbox':tb}):
 
 
 class Contract(unittest.TestCase):
+    def test_manual_reuse_scope_and_expiry(self):
+        args=dict(question='Which test?',evidence='Private fixture 394')
+        self.assertEqual(self.call(name='manualCache',value=True),tb.DENIED)
+        self.set('advisor',True)
+        self.call('advise',**args);self.call('advise',**args)
+        self.assertEqual(self.send.call_count,2)
+        self.set('manualCache',True)
+        with patch.object(tb.time,'monotonic',return_value=100) as clock:
+            first=self.call('compare',**args);first['opinions'][0]['answer']='changed'
+            for _ in range(20):
+                pair=self.call('compare',**args)['opinions']
+                self.assertTrue(all(row['cached'] for row in pair))
+                self.assertNotEqual(pair[0]['answer'],'changed')
+            self.assertEqual(self.send.call_count,4)
+            clock.return_value=400
+            self.call('compare',**args);self.assertEqual(self.send.call_count,6)
+        self.call('advise',**args);self.call('advise',**dict(args,evidence='Other'))
+        self.assertEqual(self.send.call_count,8)
+        self.set('advisorRoute','alternate');self.call('advise',**args)
+        self.assertEqual(self.send.call_count,9)
+        self.assertNotIn('Private fixture',str(self.data));self.assertNotIn('reproduce',str(self.data))
+        self.set('strict',True);self.assertFalse(self.call()['manualCache'])
+        self.assertEqual(self.call('advise',**args),tb.DENIED)
+
+    def test_manual_cache_incomplete_pair_and_other_window(self):
+        self.set('advisor',True);self.set('manualCache',True)
+        args=dict(question='Question',evidence='facts')
+        ok=SimpleNamespace(text='Verified fixture',model='fixture')
+        self.send.side_effect=[ok,RuntimeError(),ok,ok,ok,ok]
+        self.call('compare',**args);self.call('compare',**args)
+        self.assertEqual(self.send.call_count,4)
+        other=tb.Toolbox(self.rpc['settings'].__self__.ctx)
+        for enabled in (False,True):
+            other.settings(dict(name='manualCache',value=enabled),session_id='a')
+        self.call('compare',**args);self.assertEqual(self.send.call_count,6)
+
     def setUp(self):
         self.rpc, self.hooks, self.tasks = {}, {}, {}
         self.send = Mock(return_value=SimpleNamespace(text='How can I reproduce this?',model='fixture'))
@@ -622,6 +658,7 @@ class Contract(unittest.TestCase):
         self.set('adaptive',True);self.set('auto',True)
         event=dict(session_id='a',turn_id='loc',platform='desktop')
         self.hooks['pre_llm_call'](**event,user_message='请委派子代理审查本地化部署')
+        self.hooks['post_tool_call'](**event,tool_name='patch',status='ok',result='{"success":true}')
         self.assertIsNone(self.hooks['pre_tool_call'](**event,tool_name='delegate_task',args={'goal':'review'}))
 
     def test_adaptive_ceiling(self):
@@ -634,7 +671,10 @@ class Contract(unittest.TestCase):
         post(**event,tool_name='patch',status='ok',result='{"success":true}')
         self.assertEqual(cap(),[0,2]);self.assertIsNone(run())
         start(**event,user_message='Hello');self.assertEqual(cap(),[1,2])
-        event['turn_id']='2';start(**event,user_message='deploy to production');self.assertEqual(cap(),[0,4])
+        event['turn_id']='2';start(**event,user_message='deploy to production');self.assertEqual(cap(),[0,0])
+        self.assertTrue(run())
+        post(**event,tool_name='patch',status='ok',result='{"success":true}')
+        self.assertEqual(cap(),[0,4])
         self.set('workerLimit',1);self.assertEqual(cap(),[0,1])
         event['turn_id']='3';start(**event,user_message='work locally, deploy to production')
         post(**event,tool_name='write_file',status='ok');self.assertTrue(run())
@@ -816,7 +856,12 @@ class Contract(unittest.TestCase):
         js=(ROOT/'desktop/plugin.js').read_text()
         self.assertIn('COMPOSER_AREAS.underside',js)
         self.assertEqual([line.strip() for line in js.splitlines() if 'window.' in line],['const entries=window.navigation'])
-        for denied in ['document.', 'window.hermesDesktop','entries.currentEntry.url','data-slot','MutationObserver','innerHTML','submit(', 'plugin.direct-team']:
+        # Only these static compact-diff CSS rules may reference host markup.
+        selectors=[line.strip() for line in js.splitlines() if 'data-slot' in line]
+        self.assertEqual(selectors,[
+            'const rules=wrap?`[data-slot="file-diff-panel"] > span.border-l-2.whitespace-pre,',
+            '[data-slot="file-diff-panel"] > pre.shiki > code > .line.border-l-2.whitespace-pre {min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}`:\'\''])
+        for denied in ['document.', 'window.hermesDesktop','entries.currentEntry.url','querySelector','MutationObserver','innerHTML','submit(', 'plugin.direct-team']:
             self.assertNotIn(denied,js)
         self.assertNotIn('from agent.',(ROOT/'__init__.py').read_text())
 

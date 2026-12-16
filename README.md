@@ -1,6 +1,10 @@
-# Hermes Toolbox · 3.0.0-dev.4
+# Hermes Toolbox · 3.0.0
 
-Development branch, not a Marketplace release. The latest published package is still 2.4.0.
+Desktop-wide reading preferences default to the host layout. Optional 640, 768 and 960 px presets set the conversation and composer width variables. Compact diff wrapping targets chat diff rows only, depends on Desktop markup, and leaves virtualized file previews alone. Reset both controls or unload the plugin to restore host styling.
+
+Manual advisor reuse is off by default. When enabled, the last complete result is kept in process memory for five minutes (up to 32 chats per registration). A hit requires the same chat, question, observations, role split, preset selection and consent generation. It returns the previous model label, not a fresh call. If you remap a preset outside Toolbox, turn reuse off before requesting a new opinion.
+
+**Choose one installation.** The Marketplace plugin and standard ZIP do not patch Hermes. The separate [Linux x64 integration archive](https://github.com/medking82/hermes-toolbox/releases/tag/v3.0.0) contains the plugin plus an experimental, manually applied overlay for one exact Hermes 1.0.5 build. It modifies shared host files. Read `INSTALL.md` before use. Do not install both. Live billing, performance parity and macOS integration have not been verified.
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
@@ -8,7 +12,7 @@ One community plugin for **Hermes Desktop 1.0.4 or later**. All features start o
 
 ## Get started
 
-1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [2.4.0 release](https://github.com/medking82/hermes-toolbox/releases/tag/v2.4.0). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. In Hermes Market, search for **Hermes Toolbox** and check the listed version. If the catalog has not updated yet, use the [3.0.0 ZIP](https://github.com/medking82/hermes-toolbox/releases/download/v3.0.0/hermes-toolbox-3.0.0.zip). For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
@@ -30,15 +34,17 @@ The plugin keeps status, model names, elapsed time, call identifiers and up to 1
 
 When you send with draft settings, the main model may see a random, single-use identifier. The plugin stores only its hash, creation time and selected switches in `handoff.sqlite3` in the profile's plugin data directory. The identifier expires after two minutes. The plugin deletes the record on use and clears expired records at the next handoff; unused records may remain on disk until then. A fresh chat starts with all switches off. The handoff cannot enable AI predictions or recent dialogue sharing.
 
-## Development controls
+## Toolbox 3.0 controls
 
 All of the following are off by default. Select a local chat before using Settings → Plugins → Hermes Toolbox.
 
-- **Adaptive worker limit** restricts `delegate_task` starts and continuations. The initial ceiling is zero for simple tasks, two for a recognized refactor and four for high-risk keywords. A successful patch/write or two consecutive reported errors raises the ceiling to at least two, except on restricted turns. A lower fixed limit always wins. Missing adaptive turn state blocks admission. The limit is not permission to delegate.
+- **Adaptive worker limit** restricts `delegate_task` starts and continuations. Every turn starts at zero. A successful patch/write or two consecutive reported errors raises the ceiling to two (four for high-risk keywords), except on restricted turns. A lower fixed limit always wins. Missing adaptive turn state blocks admission. The limit is not permission to delegate.
 - **Check consecutive failures** needs both the advisor and auto-consult switches. Two consecutive failures with a structured result can trigger the same external advisor, using only a fixed category and checklist, not the tool name, arguments or output. It shares the single automatic consultation attempt per turn. A fixed suggestion may be added to the second result. Requests may cost money. **Reuse checklist choice** reuses only the last predefined check for the same session, category and preset for up to five minutes; no free text or account identifier is cached. Turn it off to clear local reuse. This does not measure provider cache hits.
 - **Check parallel write scopes** rejects an entire multi-task call unless each context declares `[writes:src/ui,tests/ui]` or `[writes:-]` for read-only work, after any dependency marker and before the verification text. Use simple relative paths. Identical and nested paths conflict. The check compares declarations within one call, not actual writes, symlinks, concurrent batches or background activity. Serialize uncertain work.
 
 ### Optional native role backend
+
+On Hermes 1.0.5 a role can also specify `{model: inherit, service_tier: normal}` or `{model: your-exact-model-id, service_tier: fast}`. A tier affects only that child. Fast may cost extra; Hermes checks whether the target route offers it. Do not combine role tiers with a global tier. This does not add unsupported speed options to the main conversation.
 
 Use only on a profile where you authorize role selection. In Hermes, set `delegation.backends.hermes-toolbox.research`, `.implement`, `.analyze` and `.review` (each under the same backend prefix) to exact, provider-compatible model IDs or `inherit`. Select `hermes-toolbox` as the delegation backend for a new session; switch back to `default` before removal. These model mappings are profile settings, not chat switches. An absent or invalid role mapping refuses that task. Do not combine with explicit global delegation model, provider, endpoint, request or fallback overrides.
 
@@ -52,7 +58,7 @@ With Neo AI, automatic consultation or worker controls active, a short follow-up
 
 With delegation guidance, Auto, adaptive limits, scope checks or a fixed worker limit enabled, a recognized local-only turn also blocks starts, continuations and steering through this hook. Registrations share a session/turn digest and timestamp, not message content. These markers expire after 24 hours and are pruned on the next check. List and stop remain available.
 
-**Check session plan limits** asks Hermes for `session.account_usage` on click. Hermes may contact signed-in providers. Toolbox shows percentage lines reported for the session route, not the separate Nous block. The view is transient (60 seconds), may reflect cached data and is not a verified billing identity or a guarantee of available quota. It never selects another account or automatically authorizes inference.
+**Check session plan limits** asks Hermes for `session.account_usage` on click. Hermes may contact signed-in providers. Toolbox shows percentage lines reported for the session route, not the separate Nous block. While this panel stays open on the same session, model and gateway, it blocks repeat clicks during the request and for 60 seconds afterward. Recognized Hermes rate-limit notices suppress percentages and extend the pause to the next reported time unit. There is no automatic retry. The 60-second snapshot may reflect cached data and is not a verified billing identity or a guarantee of available quota. It never selects another account or automatically authorizes inference.
 
 Only recognized session and weekly percentage formats are displayed. Duplicate labels, inconsistent percentages, expired reset notices, free-form details and per-model shares are omitted. A missing window means unknown, not zero. Local-only wording also suppresses delegation suggestions and keeps adaptive worker capacity at zero, even after edits. Text detection is heuristic; use strict mode for a hard refusal of observed starts.
 
@@ -64,7 +70,7 @@ On a test profile only, explicitly select `context.engine: hermes-toolbox` and s
 
 The engine prepares an in-memory index of repeated tool outputs after a turn. At 70% estimated context pressure it replaces only older exact duplicates of long plain-text tool results or their identical middle lines (preserving different headers and final statuses) with a reference to an earlier intact copy in the same request. It compares the actual text again, protects the recent tail and current user turn, and never rewrites stored history. It neither generates nor applies model summaries. Unique content can still overflow the window, and changing a request may invalidate prompt caches. No independent model or quota call is made by the engine.
 
-The public build does not provide affirmative same-account routing, verified per-request quota, model summaries or native inline ghost text.
+Stock Hermes 1.0.5 does not gain account-bound summaries or native inline suggestions by installing this package. A separate experimental host build recognizes the `same-account-v1` capability and requires an explicit profile opt-in (`context.same_account: true`). It selects a host-managed summary engine instead of the local duplicate filter. The host owns account checks and model dispatch. Disable that option before changing engines or removing the plugin. Do not enable it on stock builds. Offline transport fixtures do not verify production billing.
 
 ## Try a follow-up
 
@@ -124,7 +130,7 @@ In **Settings → Plugins → Hermes Toolbox**, select an existing local chat. T
 - **Pair roles** changes the two manual prompts: A investigates missing evidence, B looks for counterexamples. Neither gets tools or the other answer. This does not set native worker models.
 - **Worker slots per turn** limits new `delegate_task` jobs and continuations seen by the pre-tool hook. Zero blocks them. A batch reserves all its slots or none. Attempts that later fail still count. List, stop and steer do not consume slots. Reservations are not completed jobs or a spending limit. Other tools, sessions and calls outside this hook are not covered. The local database stores a session/turn digest, count and time; records expire after 24 hours and are pruned on the next budget check.
 - **Local handoff notes** extracts short passages from up to four new question/reply pairs, favoring pending work. Click **View notes** to inspect and manually copy the result. Counts are characters, not tokens. Each excerpt expires after five minutes in plugin memory. Notes can omit constraints or include sensitive text. They are not automatically inserted, sent to a model or used to replace chat history. The existing Hermes compression engine stays in control.
-- **Ghost preview field** under Neo adds a read-only field above the composer, not inside the native editor. Focus the preview and press Tab to fill an empty draft, or Esc to dismiss. The normal suggestion button remains the default. Nothing is submitted automatically.
+- **Ghost preview field** under Neo uses the native empty editor when the host exposes `publishComposerGhost`. On stock 1.0.5 it uses a separate read-only field above the composer. Focus the editor or fallback field and press Tab to fill an empty draft, or Esc to dismiss. The normal suggestion button remains the default. Nothing is submitted automatically.
 
 ## What stays local?
 

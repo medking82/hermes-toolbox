@@ -33,6 +33,18 @@ class Routing(unittest.TestCase):
             self.assertEqual(route.creds['model'],expected)
             self.assertFalse(route.creds.get('provider'))
         self.assertTrue(batch[2].error)
+        models['research']={'model':'fixture-small','service_tier':'fast'}
+        models['review']={'model':'inherit','service_tier':'normal'}
+        self.assertNotIn('model',backend.route_task(tasks[1],config))
+        with patch.object(routes,'_active_provider',return_value=backend), patch('agent.subagents.tuning.task_service_tier',return_value={}) as tier:
+            batch,error=routes.resolve_task_routes(tasks[:2],config,SimpleNamespace())
+            self.assertFalse(error)
+            self.assertFalse(any(item.error for item in batch))
+            self.assertEqual([call.args[0] for call in tier.call_args_list],['fast','normal'])
+        for bad in ({'provider':'other'},{'service_tier':'auto'},{'model':None},{'service_tier':True}):
+            models['research']={'model':'fixture-small',**bad}
+            with self.assertRaises(ValueError):
+                backend.route_task(tasks[0],config)
         for invalid in ['http://invalid','../other','',False,'group/other']:
             with self.assertRaises(ValueError):
                 backend.route_task(tasks[0],{'backends':{backend.name:{'research':invalid}}})

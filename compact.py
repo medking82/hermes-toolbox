@@ -8,10 +8,13 @@ from agent.context_engine import ContextEngine
 
 class LocalContextEngine(ContextEngine):
     name = 'hermes-toolbox'
+    # Capability only. A compatible host also requires explicit profile opt-in.
+    subscription_summary_policy = 'same-account-v1'
     threshold_percent = 0.70
 
     def __init__(self):
         self._prepared = {}
+        self._logs = {}
         self._saved = 0
 
     def update_model(self, model, context_length, *args, **kwargs):
@@ -34,6 +37,7 @@ class LocalContextEngine(ContextEngine):
     def on_session_reset(self):
         super().on_session_reset()
         self._prepared.clear()
+        self._logs.clear()
         self._saved = 0
 
     def on_session_start(self, session_id, **kwargs):
@@ -43,7 +47,7 @@ class LocalContextEngine(ContextEngine):
         self.on_session_reset()
 
     @staticmethod
-    def _plan(messages, prepared):
+    def _plan(messages, prepared, digests=None):
         # Retain a reference to a complete earlier result, never a chain of summaries.
         first, plan = {}, {}
         for index, row in enumerate(messages):
@@ -56,6 +60,8 @@ class LocalContextEngine(ContextEngine):
                     messages[source].get('role') != 'tool' or not messages[source].get('tool_call_id') or
                     text != messages[source].get('content')):
                 digest = hashlib.sha256(text.encode()).digest()
+                if digests is not None:
+                    digests[index]=digest
                 source = first.setdefault(digest, index)
             if source != index and text == messages[source]['content']:
                 plan[index] = source
@@ -63,8 +69,19 @@ class LocalContextEngine(ContextEngine):
                 break
         return plan
 
+    @staticmethod
+    def _runs(text):
+        offset=0
+        for line, run in groupby(StringIO(text)):
+            count=sum(1 for _ in run)
+            end=offset+len(line)*count
+            if count>=3 and (count-1)*len(line)>=512:
+                yield offset+len(line),end,count-1
+            offset=end
+
     def on_turn_complete(self, messages, usage=None, **kwargs):
-        self._prepared = self._plan(messages, {})
+        self._prepared = self._plan(messages, self._prepared)
+
 
     def select_context(self, request_messages, *, conversation_messages=None, incoming_message=None, budget_tokens=0):
         self._saved = 0
@@ -79,7 +96,8 @@ class LocalContextEngine(ContextEngine):
         if end <= self.protect_first_n:
             return None
         output = list(request_messages)
-        plan = self._plan(request_messages[:end], self._prepared)
+        digests={}
+        plan = self._plan(request_messages[:end], self._prepared, digests)
         protected = set(plan.values())
         for index, source in plan.items():
             if index <= self.protect_first_n:
@@ -111,6 +129,9 @@ class LocalContextEngine(ContextEngine):
             output[index] = dict(row, content=text[:start]+note+text[stop:])
             self._saved += len(body) - len(note)
         # Keep all referenced sources intact, including middle-line references.
+        # Cache only positions and counts for logs actually scanned under pressure.
+        plans={}
+        remaining=1000000
         for index in range(self.protect_first_n+1, end):
             row=request_messages[index]
             text=row.get('content')
@@ -118,18 +139,26 @@ class LocalContextEngine(ContextEngine):
                     or not row.get('tool_call_id') or not isinstance(text,str)
                     or not 2048 <= len(text) <= 2000000 or text.count('\n') < 3):
                 continue
-            buf=StringIO()
-            for line, run in groupby(StringIO(text)):
-                count=sum(1 for _ in run)
-                if count>=3 and (count-1)*len(line)>=512:
-                    buf.write(line)
-                    buf.write(f'[Previous line repeated {count-1} more times.]\n')
-                else:
-                    buf.write(line*count)
-            if buf.tell()<len(text):
-                output[index]=dict(row,content=buf.getvalue())
-                self._saved+=len(text)-buf.tell()
+            key=digests.get(index)
+            runs=self._logs.get(key)
+            if key is not None and len(text)<=remaining:
+                remaining-=len(text)
+                if runs is None:
+                    runs=tuple(self._runs(text))
+                plans[key]=runs
+            parts=[]
+            last=0
+            for start,stop,count in self._runs(text) if runs is None else runs:
+                parts.extend((text[last:start],f'[Previous line repeated {count} more times.]\n'))
+                last=stop
+            if parts:
+                parts.append(text[last:])
+                content=''.join(parts)
+                output[index]=dict(row,content=content)
+                self._saved+=len(text)-len(content)
+        self._logs=plans
         return output if self._saved else None
 
     def get_status(self):
-        return dict(super().get_status(), prepared=len(self._prepared), last_request_chars_saved=self._saved)
+        return dict(super().get_status(), prepared=len(self._prepared), prepared_logs=len(self._logs),
+                    last_request_chars_saved=self._saved)

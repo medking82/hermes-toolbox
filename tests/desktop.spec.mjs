@@ -116,10 +116,29 @@ plugins:
       }
       await settings()
       const toggle=name=>page.getByRole('switch',{name,exact:true})
+      const width=page.getByRole('combobox',{name:'对话宽度'})
+      const reading=()=>page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--portal-column-conversation').trim())
+      const original=await reading()
+      await expect(width).toHaveValue('default')
+      for(const size of ['640','768','960']){
+        await width.selectOption(size);expect(await reading()).toBe(size+'px')
+      }
+      const wrap=toggle('差异自动换行')
+      await expect(wrap).not.toBeChecked();await wrap.click()
+      const wrapProbe=()=>page.evaluate(()=>{
+        const panel=document.createElement('div'),row=document.createElement('span')
+        panel.dataset.slot='file-diff-panel';row.className='border-l-2 whitespace-pre';panel.append(row);document.body.append(panel)
+        const outside=row.cloneNode();document.body.append(outside)
+        try{return [getComputedStyle(row).whiteSpace,getComputedStyle(outside).whiteSpace]}finally{panel.remove();outside.remove()}
+      })
+      expect(await wrapProbe()).toEqual(['pre-wrap','pre'])
+      await wrap.click();expect(await wrapProbe()).toEqual(['pre','pre'])
+      await width.selectOption('default');expect(await reading()).toBe(original)
       const quota=page.getByRole('button',{name:'查询本次会话额度'})
       await expect(quota).toBeVisible()
       // Disposable offline profile: no provider windows or usable account.
       await quota.click();await expect(page.getByText('暂无可显示的额度窗口',{exact:true})).toBeVisible({timeout:27000})
+      await expect(quota).toBeDisabled({timeout:1000})
       await toggle('仅允许已核实的同账号调用').click()
       await expect(toggle('仅允许已核实的同账号调用')).toBeChecked()
       await expect(toggle('独立顾问')).toHaveCount(0)
@@ -169,6 +188,9 @@ plugins:
       await toggle('AI 预测').click()
       await toggle('独立顾问').click()
       await expect(page.getByRole('button',{name:'咨询顾问'})).toBeDisabled()
+      await expect(toggle('复用相同的手动咨询')).not.toBeChecked()
+      await toggle('复用相同的手动咨询').click()
+      await expect(toggle('复用相同的手动咨询')).toBeChecked()
       const pair=page.getByRole('button',{name:'分别咨询 A 和 B'})
       await expect(pair).toBeDisabled()
       const fields=page.getByRole('textbox',{name:/中立问题|观察证据/})
@@ -218,8 +240,15 @@ plugins:
       await expect(suggestion).toHaveCount(0)
       await page.keyboard.press('ControlOrMeta+a');await page.keyboard.press('Backspace')
       await expect(suggestion).toBeVisible()
-      const ghost=page.getByRole('textbox',{name:'Neo · Tab / Esc'})
-      await expect(ghost).toHaveAttribute('placeholder','How can I reproduce the failure?')
+      const native=process.env.TOOLBOX_NATIVE_GHOST==='1'
+      const ghost=native?page.locator('[data-slot="composer-rich-input"][data-ghost]:visible').last():page.getByRole('textbox',{name:'Neo · Tab / Esc'})
+      await expect(ghost).toHaveAttribute(native?'data-placeholder':'placeholder','How can I reproduce the failure?')
+      if(native){
+        await expect(page.getByRole('textbox',{name:'Neo · Tab / Esc'})).toHaveCount(0)
+        expect(await ghost.evaluate(e=>getComputedStyle(e,'::before').content)).toContain('How can I reproduce the failure?')
+        await expect(page.locator('.portal-composer-field:has([data-ghost]) .portal-composer-placeholder:visible')).toHaveCount(0)
+        if(proof)await page.screenshot({path:path.join(proof,'native.png')})
+      }
       await ghost.focus();await ghost.press('Escape');await expect(ghost).toHaveCount(0)
       await settings();await page.getByRole('button',{name:'预览本地建议'}).click()
       await page.getByRole('combobox',{name:'Language'}).selectOption('en')
@@ -249,7 +278,9 @@ plugins:
       const doctor=page.locator('[data-toolbox-doctor]')
       await expect(doctor).toContainText('前后端版本一致')
       await expect(doctor).toContainText('输入活动接口可用')
-      await expect(doctor).toContainText(/Hermes v?1\.0\.4/)
+      const expectedHost=process.env.TOOLBOX_EXPECT_HERMES || '1.0.5'
+      assert.ok(['1.0.4','1.0.5'].includes(expectedHost))
+      await expect(doctor).toContainText(new RegExp(`Hermes v?${expectedHost.replaceAll('.','\\.')}(?![.0-9])`))
       await doctor.getByRole('button',{name:'重新检查'}).click()
       await expect(doctor).toContainText('前后端版本一致')
       if(proof)await page.screenshot({path:path.join(proof,'doctor.png')})

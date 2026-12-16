@@ -4,11 +4,15 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.0.0-dev.4'}
+const release={version:'3.0.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  readingWidth:['Chat width','对话宽度','對話寬度','チャット幅','대화 너비'],
+  wrapDiff:['Wrap compact diffs','差异自动换行','差異自動換行','差分の折り返し','변경 내용 줄바꿈'],
+  manualCache:['Reuse identical manual requests','复用相同的手动咨询','重用相同的手動諮詢','同じ手動相談を再利用','동일한 수동 자문 재사용'],
+  manualHelp:['Keep the last complete answer in memory for five minutes in this chat.','只在内存中保留本对话上一次完整咨询结果，五分钟后失效。','只在記憶體保留此對話上一次完整諮詢結果，五分鐘後失效。','この会話の最後の完全な回答をメモリに5分間保持します。','이 대화의 마지막 전체 답변을 메모리에 5분간 보관합니다.'],
   strict:['Require verified same-account calls','仅允许已核实的同账号调用','僅允許已核實的同帳號呼叫','確認済み同一アカウントのみ','확인된 동일 계정만 허용'],
   strictInfo:['The SDK cannot attest the account. Turns off Toolbox AI and blocks worker starts, continuations and messages through this hook. Does not pin Hermes itself.','当前 SDK 无法证明账号一致。关闭工具箱 AI，阻止经本钩子新建、续跑子任务和追加消息，不锁定 Hermes 主请求。','目前 SDK 無法證明帳號一致。關閉工具箱 AI，阻止經此掛鉤建立、續跑子任務和追加訊息，不鎖定主請求。','確認不能のため AI と子タスク開始・再開・追加指示を無効化。主要求は固定されません。','확인이 불가능해 AI와 하위 작업 시작, 재개 및 추가 메시지를 차단합니다. 주 요청은 고정하지 않습니다.'],
   moa:['Automatic paired MoA','自动双顾问 MoA','自動雙顧問 MoA','自動二者 MoA','자동 이중 MoA'],
@@ -18,13 +22,14 @@ const labels={
   quota:['Check session plan limits','查询本次会话额度','查詢本次對話額度','セッションの利用枠を確認','세션 한도 확인'],
   quotaInfo:['Hermes may contact providers. Route snapshot only, not proof of billing identity. Hidden after 60 seconds.','Hermes 可能联网查询服务商。只显示会话路由快照，不能证明扣费账号。60 秒后隐藏。','Hermes 可能連線查詢供應商。只顯示對話路由快照，無法證明扣費帳號。60 秒後隱藏。','提供元に照会する場合があります。経路の参考値で課金先の証明ではありません。60秒後に非表示。','제공사에 조회할 수 있습니다. 경로 참고값이며 결제 계정 증명이 아닙니다. 60초 후 숨깁니다.'],
   quotaMissing:['No verified usage window','暂无可显示的额度窗口','暫無可顯示的額度視窗','使用枠の情報なし','사용 한도 정보 없음'],
+  quotaLimited:['Rate limited. Try later.','额度查询受限，请稍后重试。','額度查詢受限，請稍後重試。','利用制限中です。後でお試しください。','요청이 제한되었습니다. 나중에 다시 시도하세요.'],
   stageLog:['Returned roles','已返回的角色','已回傳的角色','完了した役割','반환된 역할'],
   research:['Research','检索','檢索','調査','조사'],
   implement:['Implementation','执行','執行','実装','구현'],
   analyze:['Analysis','分析','分析','分析','분석'],
   reviewRole:['Review','复核','複核','レビュー','검토'],
   adaptive:['Adaptive worker limit','自适应委派上限','自適應委派上限','動的な委任上限','적응형 위임 한도'],
-  adaptiveHelp:['Simple: 0. Refactor, edit or two errors: 2. High risk: 4. A lower manual limit always wins. Never starts jobs.','简单任务 0，重构、修改文件或连续两次出错 2，高风险 4。手动上限更低时按手动值，不自动派发。','簡單任務 0，重構、修改檔案或連續兩次出錯 2，高風險 4。手動上限較低時採用手動值，不自動派發。','通常 0、変更・連続エラー 2、高リスク 4。手動上限を超えず、自動起動しません。','일반 0, 수정 또는 연속 오류 2, 고위험 4. 수동 한도를 넘거나 자동 실행하지 않습니다.'],
+  adaptiveHelp:['Start at 0. After an edit or two consecutive errors: up to 2, or 4 for high risk. Lower manual limits win. No automatic launches.','每轮从 0 开始。修改文件或连续两次出错后上限为 2，高风险为 4。手动上限更低时按手动值，不自动派发。','每輪從 0 開始。修改檔案或連續兩次出錯後上限為 2，高風險為 4。手動上限較低時採用手動值，不自動派發。','初期値 0。変更・連続エラー2回の後は最大2、高リスクは4。手動上限を超えず、自動起動しません。','0부터 시작합니다. 수정 또는 두 번 연속 오류 후 최대 2, 고위험은 4입니다. 수동 한도를 넘거나 자동 실행하지 않습니다.'],
   scopes:['Check parallel write scopes','检查并行写入范围','檢查並行寫入範圍','並列書き込み範囲の確認','병렬 쓰기 범위 확인'],
   scopeHelp:['Block batches with missing or overlapping [writes:…] declarations. Not a sandbox.','缺少 [writes:…] 声明或路径重叠时阻止整批任务。不是文件沙箱。','缺少 [writes:…] 宣告或路徑重疊時阻止整批任務。不是檔案沙箱。','[writes:…] が未指定または重複なら拒否。サンドボックスではありません。','[writes:…] 누락이나 중복 시 일괄 차단합니다. 샌드박스는 아닙니다.'],
   incident:['Check consecutive failures','连续错误检查','連續錯誤檢查','連続エラーの確認','연속 오류 확인'],
@@ -34,7 +39,7 @@ const labels={
   errors:['Repeated errors','连续出错','連續出錯','連続エラー','연속 오류'],
   edit:['File changed','文件已修改','檔案已修改','ファイル変更','파일 수정'],
   restricted:['Local only','仅本地','僅本機','ローカルのみ','로컬 전용'],
-  simple:['Simple task','简单任务','簡單任務','通常のタスク','일반 작업'],
+  simple:['Initial limit: 0','初始上限：0','初始上限：0','初期上限：0','초기 한도: 0'],
   brief:['Local handoff notes','本地交接摘要','本機交接摘要','ローカル引き継ぎ','로컬 인수인계'],
   briefInfo:['Keep filtered question and reply excerpts in memory for 5 minutes, up to four new turns. Review before copying. Not sent or used for model compression.','在内存保留开启后最多四轮问答摘录，每轮五分钟。复制前请核对，不自动发送或替换模型上下文。','在記憶體保留開啟後最多四輪問答摘錄，每輪五分鐘。複製前請核對，不自動傳送或取代模型上下文。','新しい最大4件の問答を各5分間メモリに保持。コピー前に確認してください。送信や履歴の置換はしません。','새 문답 최대 4개를 각각 5분간 메모리에 보관합니다. 복사 전 확인하세요. 전송하거나 기록을 대체하지 않습니다.'],
   showBrief:['View notes','查看摘要','查看摘要','表示','보기'],
@@ -144,6 +149,17 @@ const current=sid=>host.state.focusedSessionId.get()===sid && host.state.connect
 export default {id,name:'Hermes Toolbox',version,register(ctx){
   const listeners=new Set()
   let state={},language=ctx.storage.get('language','auto'),seq=0,disposed=false
+  const widths=['640','768','960']
+  const saved=ctx.storage.get('readingWidth','default')
+  let width=widths.includes(saved)?saved:'default',wrap=ctx.storage.get('wrapDiff',false)===true
+  function Reading(){
+    useBox()
+    const size=widths.includes(width)?`:root{--portal-column-conversation:${width}px!important;--composer-width:${width}px!important}`:''
+    // Never reflow virtualized review rows or file previews.
+    const rules=wrap?`[data-slot="file-diff-panel"] > span.border-l-2.whitespace-pre,
+      [data-slot="file-diff-panel"] > pre.shiki > code > .line.border-l-2.whitespace-pre {min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}`:''
+    return size||rules?h('style',null,size+rules):null
+  }
   function update(patch){state={...state,...patch};for(const fn of listeners)fn(state)}
   function useBox(){
     const [value,set]=useState(state)
@@ -253,7 +269,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       lock.current=true;setWorking(true);setAnswer('')
       try{
         const r=await call(sid,pair?'compare':'advise',{question:q,evidence:facts})
-        const format=v=>v?.answer?[v.model,v.answer].filter(Boolean).join('\n'):t('error')
+        const format=v=>v?.answer?[v.cached?t('cached'):null,v.model,v.answer].filter(Boolean).join('\n'):t('error')
         if(current(sid))setAnswer(pair&&Array.isArray(r?.opinions)?r.opinions.map((v,i)=>`${i?'B':'A'} · ${format(v)}`).join('\n\n'):format(r))
       }
       catch{setAnswer(t('error'))}finally{lock.current=false;setWorking(false)}
@@ -328,7 +344,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         h('textarea',{style:control,readOnly:true,rows:6,value:note.text,'aria-label':t('brief')})):h('small',null,t('waiting'))))
   }
   function quotaLines(value){
-    if(!Array.isArray(value?.lines))return []
+    if(!Array.isArray(value?.lines)||quotaDelay(value))return []
     // Hermes also returns free-form details and per-model shares. Neither is a limit.
     const windows=new Map()
     for(const line of value.lines){
@@ -342,27 +358,45 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     }
     return [...windows.values()].filter(Boolean)
   }
+  function quotaDelay(value){
+    if(!Array.isArray(value?.lines))return 0
+    const notice=value.lines.find(line=>typeof line==='string'&&line.startsWith('Unavailable: Rate limited;'))
+    if(!notice)return 0
+    // Hermes rounds down to the last unit. Wait one extra unit; ignore the wall-clock stamp.
+    const match=/^Unavailable: Rate limited; retry after in (?:(\d{1,3})d (\d{1,2})h|(?:(\d{1,2})h )?(\d{1,2})m) \(/.exec(notice)
+    if(!match)return 120000
+    const minutes=match[1]?(Number(match[1])*24+Number(match[2])+1)*60:Number(match[3]||0)*60+Number(match[4])+1
+    return Math.min(minutes*60000,2147483647)
+  }
   function Quota({sid,t}){
     const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
+    const until=useRef(0)
     const [snapshot,setSnapshot]=useState(null),seq=useRef(0)
-    useEffect(()=>{setSnapshot(null);return ()=>{seq.current++}},[sid,model,gateway])
+    useEffect(()=>{until.current=0;setSnapshot(null);return ()=>{seq.current++}},[sid,model,gateway])
     useEffect(()=>{
       if(!snapshot?.expires)return
       const timer=setTimeout(()=>setSnapshot(null),Math.max(0,snapshot.expires-Date.now()))
       return ()=>clearTimeout(timer)
     },[snapshot])
     async function refreshLimits(){
-      if(!current(sid)||gateway!=='open')return
+      if(!current(sid)||gateway!=='open'||until.current>Date.now())return
+      until.current=Infinity
       const ticket=++seq.current
       setSnapshot({loading:true,model})
-      let lines=[]
-      try{lines=quotaLines(await host.request('session.account_usage',{session_id:sid},25000))}catch{}
-      if(ticket===seq.current&&current(sid)&&host.state.model.get()===model)
-        setSnapshot({model,lines,expires:Date.now()+60000})
+      let lines=[],delay=0
+      try{
+        const value=await host.request('session.account_usage',{session_id:sid},25000)
+        delay=quotaDelay(value)
+        lines=quotaLines(value)
+      }catch{}
+      if(ticket!==seq.current)return
+      until.current=Date.now()+(delay||60000)
+      if(current(sid)&&host.state.model.get()===model)setSnapshot({model,lines,delay,expires:until.current})
+      else {until.current=0;setSnapshot(null)}
     }
-    return h('div',{style:stack},h('button',{style:control,disabled:gateway!=='open'||!!snapshot?.loading,onClick:refreshLimits},t('quota')),
+    return h('div',{style:stack},h('button',{style:control,disabled:gateway!=='open'||!!snapshot?.loading||snapshot?.expires>Date.now(),onClick:refreshLimits},t('quota')),
       h('small',{style:muted},t('quotaInfo')),
-      snapshot?.model===model&&snapshot?.lines&&snapshot.expires>Date.now()&&h('small',{role:'status',style:{whiteSpace:'pre-wrap'}},snapshot.lines.join('\n')||t('quotaMissing')))
+      snapshot?.model===model&&snapshot?.lines&&snapshot.expires>Date.now()&&h('small',{role:'status',style:{whiteSpace:'pre-wrap'}},snapshot.lines.join('\n')||t(snapshot.delay?'quotaLimited':'quotaMissing')))
   }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
@@ -378,7 +412,11 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
     return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
       h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
-      h(Doctor,{t,sid,cfg,saving}),
+      h(Reading),h(Doctor,{t,sid,cfg,saving}),
+      h('label',null,t('readingWidth'),' ',h('select',{'aria-label':t('readingWidth'),style:menu,value:width,onChange:e=>{
+        width=e.target.value;ctx.storage.set('readingWidth',width);update({})
+      }},h('option',{style:menu,value:'default'},t('auto')),widths.map(v=>h('option',{key:v,style:menu,value:v},v+' px')))),
+      h(ToggleRow,{wide:true,label:t('wrapDiff'),checked:wrap,onChange:v=>{wrap=v;ctx.storage.set('wrapDiff',v);update({})}}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),h(Quota,{sid,t,key:sid}),
         typeof cfg.strict==='boolean'&&toggle('strict','strictInfo'),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
@@ -410,7 +448,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
             [t(collab.consultation==='failed'?'error':collab.consultation),collab.advisorModel,
               collab.check && t(collab.check==='evidence'?'verification':collab.check)].filter(Boolean).join(' · ')),
           typeof cfg.roles==='boolean' && toggle('roles'),
-          h(Advisor,{sid,t,key:sid+':'+cfg.advisorRoute+':'+cfg.roles})),
+          typeof cfg.manualCache==='boolean' && toggle('manualCache','manualHelp'),
+          h(Advisor,{sid,t,key:sid+':'+cfg.advisorRoute+':'+cfg.roles+':'+cfg.manualCache})),
         Number.isInteger(cfg.workerLimit) && h('div',{style:stack},
           h('label',null,t('workerLimit'),' ',h('select',{style:menu,value:cfg.workerLimit,disabled:saving,onChange:e=>save('workerLimit',Number(e.target.value))},
             [-1,0,1,2,4,8].map(v=>h('option',{style:menu,key:v,value:v},v<0?t('unrestricted'):v)))),
@@ -460,6 +499,10 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     if(!proposal || allowed!==proposal || sessionId!==sid || !focused || busy || scrolledUp)return null
     return h('div',{style:{position:'absolute',left:composer.left,top:Math.max(0,composer.top-36),width:composer.width}},h(Strip,{valid}))
   }
+  function NativeGhost({sid,text,accept,dismiss}){
+    useEffect(()=>sdk.publishComposerGhost({sessionId:sid,profile:'default',text,accept,dismiss}),[sid,text,accept,dismiss])
+    return null
+  }
   function Strip({valid}={}){
     const [box,t]=useBox(),{sid,proposal,cfg}=box
     const busy=useValue(host.state.busy),focused=useValue(host.state.focusedSessionId)
@@ -489,7 +532,9 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     }
     return h('div',{style:{display:'flex',alignItems:'center',gap:6,minWidth:0,...muted,...(overlay?{...control,padding:'3px 9px',pointerEvents:'auto'}:{})}},
       h('span',{style:{whiteSpace:'nowrap'}},proposal.sample?t('preview'):'Neo · '+(proposal.hint?'AI':t(origin(proposal)))),
-      cfg.ghost&&h('input',{readOnly:true,placeholder:text,'aria-label':'Neo · Tab / Esc',title:text,onKeyDown:keys,style:{minWidth:0,flex:1,background:'transparent',color:'inherit',textOverflow:'ellipsis'}}),
+      cfg.ghost&&(overlay&&typeof sdk.publishComposerGhost==='function'&&sid&&text.length<=500&&!/[\r\n]/.test(text)
+        ?h(NativeGhost,{sid,text,accept,dismiss})
+        :h('input',{readOnly:true,placeholder:text,'aria-label':'Neo · Tab / Esc',title:text,onKeyDown:keys,style:{minWidth:0,flex:1,background:'transparent',color:'inherit',textOverflow:'ellipsis'}})),
       h('button',{onClick:accept,title:text,'aria-label':text,style:{textAlign:'start',whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis',flex:cfg.ghost?'none':1}},cfg.ghost?'Tab ↹':text),
       h('button',{'aria-label':t('dismiss'),onClick:dismiss,style:{padding:'2px 8px'}},'×'))
   }
@@ -519,6 +564,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   }
   ctx.registerSettingsPage({id:'settings',title:'Hermes Toolbox',render:Panel})
   ctx.register({id:'team',area:COMPOSER_AREAS.actions,render:Team})
+  ctx.register({id:'reading',area:COMPOSER_AREAS.underside,render:Reading})
   ctx.register({id:'first',area:COMPOSER_AREAS.middleware,data:{handler:prepare}})
   if(overlay)ctx.register({id:'activity',area:sdk.CHAT_OVERLAY_AREA,render:Activity})
   else ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:Strip})

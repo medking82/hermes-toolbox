@@ -14,9 +14,9 @@ import threading
 import time
 import unicodedata
 
-DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, delegate=False, auto=False, budget=512, reuse=True,
+DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False)
-VERSION = '3.0.0-dev.4'
+VERSION = '3.0.0'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -229,6 +229,7 @@ class Toolbox:
         self.recent = {}
         self.briefs = {}
         self.checks = {}
+        self.manual_answers = {}
         self.pending = {}
 
         self.collab = {}
@@ -271,6 +272,8 @@ class Toolbox:
             values['consult']=False
         if values['strict']:
             values.update(ai=False,recent=False,advisor=False,consult=False)
+        if not values['advisor']:
+            values['manualCache']=False
         if not values['consult']:
             values.update(moa=False,checkCache=False,incident=False)
         return key, values
@@ -303,7 +306,7 @@ class Toolbox:
                     return DENIED
                 if name=='advisorRoute' and value not in ROUTES:
                     return DENIED
-                if name=='consult' and value and not cfg['advisor']:
+                if name in ('consult','manualCache') and value and not cfg['advisor']:
                     return DENIED
                 if name=='advisorRoute' or (name=='advisor' and not value):
                     cfg['consult']=False
@@ -321,7 +324,10 @@ class Toolbox:
                     cfg.update(incident=False,checkCache=False,moa=False)
                 if name in ('neo','ai','recent','budget','reuse','strict'):
                     self.ctx.state.set('neo_consent_'+key,secrets.token_hex(12))
-                if name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles'):
+                if not cfg['advisor']:
+                    cfg['manualCache']=False
+                if name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles','manualCache'):
+                    self.drop_manual(sid)
                     self.checks.pop(sid,None)
                     self.ctx.state.set('consent_'+key,secrets.token_hex(12))
                     self.pending.pop(sid,None)
@@ -473,9 +479,9 @@ class Toolbox:
                 local = (denied or _.get('platform')!='desktop' or _.get('parent_session_id')
                          or self.ctx.in_delegated_child(include_subprocesses=True))
                 text = text[:4000] if isinstance(text,str) else ''
-                ceiling = 0 if local else 4 if RISK.search(text) else 2 if COMPLEX.search(text) else 0
-                row.update(ceiling=ceiling,restricted=bool(local),failures=0,seen=set(),
-                           trigger='restricted' if local else 'risk' if ceiling else 'simple')
+                row.update(ceiling=0,review_limit=4 if RISK.search(text) else 2,
+                           restricted=bool(local),failures=0,seen=set(),
+                           trigger='restricted' if local else 'simple')
             if cfg['brief'] and _.get('platform')=='desktop' and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True):
                 row['briefEpoch']=self.ctx.state.get('brief_'+key)
             if topic:
@@ -716,7 +722,7 @@ class Toolbox:
                 failed=tool_failed(tool_name,status,data)
                 row['failures']=row['failures']+1 if failed else 0
                 if row['failures']==2 or (tool_name in ('patch','write_file') and not failed and status in ('ok','success')):
-                    row.update(ceiling=max(2,row['ceiling']),trigger='errors' if failed else 'edit')
+                    row.update(ceiling=row['review_limit'],trigger='errors' if failed else 'edit')
         if tool_name != 'delegate_task' or not session_id or not turn_id or status not in (None,'ok','success','error','blocked'):
             return
         with self.lock:
@@ -907,6 +913,23 @@ class Toolbox:
     def compare(self, params, *, session_id=None, **_):
         return self.manual(params,session_id,True)
 
+    def drop_manual(self,sid,token=None):
+        with self.lock:
+            entry=self.manual_answers.get(sid)
+            if entry and (token is None or entry['token'] is token):
+                self.manual_answers.pop(sid)['timer'].cancel()
+
+    def remember_manual(self,sid,digest,opinions):
+        self.drop_manual(sid)
+        if len(self.manual_answers)>=32:
+            self.drop_manual(next(iter(self.manual_answers)))
+        token=object()
+        timer=threading.Timer(300,self.drop_manual,args=(sid,token))
+        timer.daemon=True
+        self.manual_answers[sid]=dict(token=token,timer=timer,digest=digest,expires=time.monotonic()+300,
+                                      opinions=tuple(dict(row) for row in opinions))
+        timer.start()
+
     def manual(self,params,session_id,pair):
         sid=session_id
         if not sid or params.get('session_id',sid)!=sid or set(params)-{'session_id'}!={'question','evidence'}:
@@ -919,7 +942,14 @@ class Toolbox:
             if not cfg['advisor'] or sid in self.pending:
                 return DENIED
             routes=tuple(ROUTES.values()) if pair else (ROUTES[cfg['advisorRoute']],)
-            marker=self.pending[sid]=dict(routes=routes,epoch=self.ctx.state.get('consent_'+key))
+            epoch=self.ctx.state.get('consent_'+key)
+            digest=hashlib.sha256(json.dumps([epoch,routes,cfg['roles'],q,facts]).encode()).digest()
+            entry=self.manual_answers.get(sid)
+            if (cfg['manualCache'] and epoch and entry and entry['digest']==digest
+                    and time.monotonic()<entry['expires']):
+                hits=[dict(row,cached=True) for row in entry['opinions']]
+                return {'opinions':hits} if pair else hits[0]
+            marker=self.pending[sid]=dict(routes=routes,epoch=epoch)
         try:
             opinions=[]
             for task in routes:
@@ -937,7 +967,12 @@ class Toolbox:
                             or marker['epoch']!=self.ctx.state.get('consent_'+key)):
                         return DENIED
                 opinions.append(opinion)
-            return {'opinions':opinions} if pair else (opinions[0] or DENIED)
+            with self.lock, self.state_transaction():
+                if self.pending.get(sid) is not marker or epoch!=self.ctx.state.get('consent_'+key):
+                    return DENIED
+                if cfg['manualCache'] and epoch and all(opinions):
+                    self.remember_manual(sid,digest,opinions)
+                return {'opinions':opinions} if pair else (opinions[0] or DENIED)
         finally:
             with self.lock:
                 if self.pending.get(sid) is marker:

@@ -1,0 +1,18 @@
+# Hermes Toolbox 3.0.0 · Linux x64 实验性集成补丁
+
+仅用于隔离测试。适配 Linux x86_64、官方 Hermes 1.0.5 Git 提交 e84079c39520fd83a678a41cbeaab2c01dc4c114、匹配的 Desktop 构建及独立 Python workspace。不支持其他构建、旧版覆盖安装或正在使用的环境。不是 Marketplace 自动安装包。
+
+先核对压缩包 SHA-256。只在停止运行的独立副本上执行，不要用 sudo。源码和 workspace 的变更会影响共享它们的所有配置，不能仅靠新建 profile 隔离。安装器不会检测运行中的会话。使用 Python 3.11+ 和 Git，将 SOURCE、WORKSPACE、PROFILE 预设为各自的真实绝对目录，PROFILE 是空测试目录。不需要安装自用插件。
+
+在解压后的 bundle 目录执行：
+
+```sh
+toolbox() { python3 -I -B install.py "$1" --source "${SOURCE:?}" --workspace "${WORKSPACE:?}" --home "${PROFILE:?}"; }
+toolbox check && toolbox apply && toolbox verify
+```
+
+安装器核对清单、备份原文件并写入插件、宿主和 Desktop 构建。不编辑配置或凭据，不启动服务。保留本包及 PROFILE 下的 .toolbox-overlay-v1。若文件不匹配，停止并核对版本，不要跳过校验。
+
+仅在确认 Hermes 命令指向该隔离副本且 HERMES_HOME 指向 PROFILE 后，使用 `hermes plugins enable hermes-toolbox`，并在 Desktop 插件管理启用界面。不要同时启用旧组件。严格压缩需显式选择 `context.same_account=true`、`context.engine=hermes-toolbox`，按需设置 `compression.enabled=true`、`compression.prepare_ahead=true`、`compression.codex_responses_native=false`。使用 `hermes config set` 逐项设置。证明不足时保留原文。顾问和预测默认保持关闭。离线测试不证明真实订阅计费或性能对等。
+
+回滚：先恢复原配置选择、停用插件并退出隔离副本，再在同一 shell 执行 `toolbox rollback`。核对原文件后才升级 Hermes。遇到未知修改会拒绝覆盖；保留安装包和备份排查。只回滚清单内文件，不删除用户数据或缓存。
