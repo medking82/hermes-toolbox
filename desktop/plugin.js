@@ -4,7 +4,7 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.2.0'}
+const release={version:'3.2.1'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
@@ -41,10 +41,15 @@ const labels={
   remaining:['Remaining','剩余时间','剩餘時間','残り時間','남은 시간'],
   workersLive:['Active workers','运行中的委派','執行中的委派','実行中の委任','실행 중인 작업'],
   prepareTime:['Preparation','预压缩','預壓縮','事前圧縮','사전 압축'],
-  adopted:['Committed reuses','已提交的复用次数','已提交的重用次數','再利用回数','재사용 횟수'],
+  adopted:['Summaries reused this run','本次运行已复用摘要','本次執行已重用摘要','今回の要約再利用回数','이번 실행의 요약 재사용 횟수'],
+  prepElapsed:['Last preparation attempt','上次准备耗时','上次準備耗時','前回の準備時間','최근 준비 시간'],
+  manualPath:['To compress now, open Context Usage → Compact conversation in chat.','现在要压缩？回到对话，点「上下文用量」→「压缩对话」。','要立即壓縮，請回到對話，點「上下文用量」→「壓縮對話」。','チャットの「コンテキスト使用状況」→「会話を圧縮」から実行できます。','채팅의 컨텍스트 사용량 → 대화 압축에서 실행하세요.'],
+  prepHelp:['Preparing a summary does not shorten the chat. Manual compression can reuse it if it still matches.','准备摘要不算压缩。手动压缩时可复用匹配的摘要。','準備摘要不會縮短對話。手動壓縮時，摘要仍相符才可重用。','準備だけでは会話は短くなりません。手動圧縮時に条件が合えば要約を再利用できます。','준비만으로 대화가 줄어들지 않습니다. 수동 압축 시 조건이 맞으면 요약을 재사용할 수 있습니다.'],
+  stockPrep:['This build does not report preparation status. Hermes can still compress chats.','当前版本不提供预压缩状态，仍可使用 Hermes 原生压缩。','目前版本不提供預壓縮狀態，仍可使用 Hermes 原生壓縮。','準備状況は取得できませんが、Hermes の圧縮は利用できます。','준비 상태는 표시되지 않지만 Hermes 압축은 사용할 수 있습니다.'],
+  noPrep:['No preparation status for this chat','本会话暂无预压缩状态','本次對話暫無預壓縮狀態','この会話の準備状況は不明です','이 대화의 준비 상태를 확인할 수 없습니다'],
   elapsed:['Last compression','上次压缩耗时','上次壓縮耗時','前回の圧縮時間','최근 압축 시간'],
-  phaseIdle:['Idle','空闲','閒置','待機中','대기'],phaseReady:['Ready','就绪','就緒','準備完了','준비됨'],
-  phaseRunning:['Running','进行中','進行中','実行中','실행 중'],phaseCooldown:['Cooldown','冷却中','冷卻中','待機時間','재시도 대기'],
+  phaseIdle:['Idle','等待准备','等待準備','待機中','대기'],phaseReady:['Summary ready','摘要已准备','摘要已準備','要約の準備完了','요약 준비 완료'],
+  phaseRunning:['Preparing summary','正在准备摘要','正在準備摘要','要約を準備中','요약 준비 중'],phaseCooldown:['Waiting to retry','稍后重试','稍後重試','再試行待ち','재시도 대기'],
   unavailable:['Unavailable','暂不可用','暫不可用','利用不可','사용 불가'],
   readingWidth:['Chat width','对话宽度','對話寬度','チャット幅','대화 너비'],
   wrapDiff:['Wrap compact diffs','差异自动换行','差異自動換行','差分の折り返し','변경 내용 줄바꿈'],
@@ -285,10 +290,11 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('small',{'data-toolbox-status':'',role:'status',style:{...muted,overflowWrap:'anywhere'}},
         [model,t(cfg?.consult?'hasAuto':'noAuto')].filter(Boolean).join(' · ')))
   }
-  function Group({name,t,children}){
-    return h('details',{'data-toolbox-group':name,style:{borderTop:'1px solid var(--ui-stroke-secondary)',paddingTop:6,minWidth:0}},
+  function Group({name,t,children,lazy}){
+    const [expanded,setExpanded]=useState(false)
+    return h('details',{'data-toolbox-group':name,onToggle:lazy?e=>setExpanded(e.currentTarget.open):undefined,style:{borderTop:'1px solid var(--ui-stroke-secondary)',paddingTop:6,minWidth:0}},
       h('summary',{style:{cursor:'pointer',fontWeight:600,padding:'8px 0'}},t(name)),
-      h('div',{style:{...stack,padding:'6px 0 12px'}},children))
+      h('div',{style:{...stack,padding:'6px 0 12px'}},expanded&&lazy,children))
   }
   function Team(){
     const [box,t]=useBox(),sid=useValue(host.state.focusedSessionId)
@@ -462,14 +468,14 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     const integrated=typeof sdk.publishComposerGhost==='function'
     useEffect(()=>{
       set(null)
-      if(!opened||!integrated||gateway!=='open'||!current(sid))return
+      if(!integrated||gateway!=='open'||!current(sid))return
       let active=true,timer
       async function refreshStatus(){
         let data
         try{data=await host.request('session.toolbox_status',{session_id:sid},4000)}catch{}
         if(!active||!current(sid)||host.state.model.get()!==model)return
         set({model,data:data?.protocol===1?data:null})
-        if(data?.protocol===1)timer=setTimeout(refreshStatus,busy?1000:5000)
+        if(data?.protocol===1)timer=setTimeout(refreshStatus,busy&&opened?1000:5000)
       }
       refreshStatus()
       return ()=>{active=false;clearTimeout(timer)}
@@ -485,15 +491,23 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     }
     const ms=n=>Number.isInteger(n)?n+' ms':'—'
     const phase={idle:'phaseIdle',ready:'phaseReady',running:'phaseRunning',cooldown:'phaseCooldown'}
-    return h('details',{'data-toolbox-runtime':'','data-source':!integrated?'stock':data?'overlay':'unknown',open:opened,onToggle:e=>open(e.currentTarget.open)},
+    const source=!integrated?'stock':data?'overlay':'unknown'
+    const known=data&&Object.hasOwn(phase,data.phase)
+    return h('div',{style:stack},
+      h('div',{'data-toolbox-compression':'','data-source':source,style:stack},
+        h('strong',null,known?t('prepareTime')+' · '+t(phase[data.phase]):integrated&&!view&&gateway==='open'?t('prepareTime')+'…':t('noPrep')),
+        known&&Number.isInteger(data.reuses)&&h('div',null,t('adopted')+': '+data.reuses),
+        known&&Number.isInteger(data.pass_ms)&&h('small',{style:muted},t('prepElapsed')+': '+ms(data.pass_ms)),
+        Number.isInteger(data?.compression_ms)&&h('small',{style:muted},t('elapsed')+': '+ms(data.compression_ms)),
+        h('small',{style:muted},t(integrated?'prepHelp':'stockPrep')),
+        h('small',null,t('manualPath'))),
+      h('details',{'data-toolbox-runtime':'','data-source':source,open:opened,onToggle:e=>open(e.currentTarget.open)},
       h('summary',{style:{cursor:'pointer'}},t('runtime')),
       !integrated?t('needPatch'):!data?view?t('unavailable'):'…':h('div',{style:stack},
         h('label',null,t('effort')+' · ',data.levels.length?h('select',{style:menu,disabled:busy,value:data.levels.includes(data.effort)?data.effort:'',onChange:e=>choose(e.target.value)},
           h('option',{value:'',disabled:true},'—'),data.levels.map(v=>h('option',{key:v,value:v},v==='persistent'?'Persistent':v))):data.effort||'—'),
         busy&&Number.isInteger(data.remaining)&&h('div',null,t('remaining')+': '+data.remaining+' s'),
-        h('div',null,t('workersLive')+': '+data.workers.length,...data.workers.map(w=>h('small',{key:w.id},' · '+w.id+' '+w.state))),
-        h('div',null,t('prepareTime')+': '+t(phase[data.phase]||'unavailable')+' · '+ms(data.pass_ms)),
-        h('div',null,t('adopted')+': '+data.reuses+' · '+t('elapsed')+': '+ms(data.compression_ms))))
+        h('div',null,t('workersLive')+': '+data.workers.length,...data.workers.map(w=>h('small',{key:w.id},' · '+w.id+' '+w.state))))))
   }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
@@ -549,10 +563,9 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
           h('small',{role:'status',style:muted},[t(collab.delegation==='error'?'toolError':collab.delegation),
             collab.models?.join(', '),collab.ms!=null?collab.ms+' ms':null].filter(Boolean).join(' · ')))),
-      cfg&&h(Group,{name:'memoryGroup',t,key:'memory-'+sid},
+      cfg&&h(Group,{name:'memoryGroup',t,key:'memory-'+sid,lazy:h(Runtime,{sid,t,busy,key:'runtime-'+sid})},
         typeof cfg.brief==='boolean' && toggle('brief','briefInfo'),
-        cfg.brief && h(Brief,{sid,t,key:sid}),
-        h(Runtime,{sid,t,busy,key:'runtime-'+sid})),
+        cfg.brief && h(Brief,{sid,t,key:sid})),
       cfg&&h(Group,{name:'suggestGroup',t,key:'neo-'+sid},
         !cfg.neo?t('needNeo'):h('div',{style:stack},h('small',{style:muted},t('intro')),
           typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),

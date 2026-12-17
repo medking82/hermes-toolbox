@@ -1,4 +1,4 @@
-# Hermes Toolbox 3.2.0 · Linux x64 / macOS arm64 实验性集成补丁
+# Hermes Toolbox 3.2.1 · Linux x64 / macOS arm64 实验性集成补丁
 
 仅用于停止运行的隔离副本。Linux x64 或 macOS arm64，每包只支持一个版本及匹配的 Desktop 构建：1.0.5 (`e84079c39520fd83a678a41cbeaab2c01dc4c114`) 或 1.0.6 (`bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`)。先回滚旧包再升级。Marketplace 不会安装补丁。
 

@@ -16,7 +16,7 @@ import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False, mode='normal')
-VERSION = '3.2.0'
+VERSION = '3.2.1'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')

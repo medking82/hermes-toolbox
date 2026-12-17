@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.2.0
+# Hermes Toolbox · 3.2.1
 
 Desktop-wide reading preferences default to the host layout. Optional 640, 768 and 960 px presets set the conversation and composer width variables. Compact diff wrapping targets chat diff rows only, depends on Desktop markup, and leaves virtualized file previews alone. Reset both controls or unload the plugin to restore host styling.
 
@@ -12,13 +12,15 @@ One community plugin for **Hermes Desktop 1.0.4 or later**. All features start o
 
 ## Session activity
 
-Open Session activity in Toolbox for the current local default-profile chat. The 3.1 overlay reports active workers across up to 32 in-memory compression rotations, preparation status and duration, committed reuses and last compression duration. A dash means no measurement. On 1.0.6, an eligible direct Codex Astra session with a fresh matching account catalog offers session-only reasoning levels. Persistent time is shown only during a turn with a verified deadline. Opening the panel never refreshes the account catalog. The stock plugin shows a patch notice instead.
+Open **Memory and compression** in the current local default-profile chat. With the integration patch, this shows preparation status, measured durations and committed summary reuses when available. Preparing a summary does not count as a compression. To compact manually, use **Context Usage → Compact conversation** in Hermes. A ready summary can be reused only if it still matches. Missing status is not proof that compression is off. Close this section to stop polling.
+
+Expand **Session activity** to see active workers across up to 32 in-memory compression rotations. On 1.0.6, an eligible direct Codex Astra session with a fresh matching account catalog offers session-only reasoning levels. Persistent time is shown only during a turn with a verified deadline. Opening the panel never refreshes the account catalog. The stock plugin shows a patch notice instead.
 
 ## Get started
 
 Choose **Standard** for solo work, **Smart** for local complexity prompts, **Deep review** for an extra verification instruction, or **Custom** for individual controls. Modes never grant AI calls or permission to share history. Standard turns off advisors. Existing custom choices are retained. Open **More settings** from a conversation for advanced options.
 
-1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.2.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.2.1.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt**, expand **Suggestion options**, and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
