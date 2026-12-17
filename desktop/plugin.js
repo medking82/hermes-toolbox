@@ -321,10 +321,10 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       if((name==='neo'||name==='preset') && cfg?.neo===false)reset(sid)
       if(ticket===seq && current(sid)){
         const ok=cfg?.available&&(name==='preset'?Object.entries(value).every(([k,v])=>cfg[k]===v):cfg[name]===value)
-        update({cfg:cfg?.available?cfg:null,saving:false,error:!ok})
+        update({cfg:cfg?.available?cfg:state.cfg,saving:false,error:!ok})
         return ok
       }
-    }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
+    }catch{if(ticket===seq)update({saving:false,error:true})}
   }
   let draft,adopting=false,draftEpoch=0
   // A browser history entry can change even if both drafts have null IDs.
@@ -372,7 +372,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           ['normal','smart','deep','custom'].map(v=>h('option',{key:v,value:v,style:menu,disabled:cfg?.strict&&v!=='custom'},t(v))))),
       h('small',{style:muted},t(cfg?.strict?'locked':mode+'Help')),
       h('small',{'data-toolbox-status':'',role:'status',style:{...muted,overflowWrap:'anywhere'}},
-        [model,t(cfg?.consult?'hasAuto':'noAuto')].filter(Boolean).join(' · ')))
+        [model,t(cfg?.consult||directOn(cfg,'council')?'hasAuto':'noAuto')].filter(Boolean).join(' · ')))
   }
   function Group({name,t,children,lazy}){
     const [expanded,setExpanded]=useState(false)
@@ -381,7 +381,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('div',{style:{...stack,padding:'6px 0 12px'}},expanded&&lazy,children))
   }
   const shortcuts=['neo','delegate','workerLimit','advisor','advisorRoute','secondaryRoute','consult','moa','incident','checkCache','manualCache','auto','adaptive','scopes','ghost','ai','recent','reuse','brief']
-  const localKeys=['neo','ghost','auto','delegate','adaptive','scopes']
+  const localKeys=['neo','ghost','auto','delegate']
   const defaults={order:shortcuts,pins:['neo','delegate','workerLimit'],expanded:true}
   function layout(raw){
     const list=v=>Array.isArray(v)?[...new Set(v.filter(k=>shortcuts.includes(k)))]:[]
@@ -434,7 +434,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('summary',{style:{cursor:'pointer'}},t('myModes')+' · '+presets.length),
       h('div',{style:{...stack,paddingTop:8}},h('small',{style:muted},t('presetHelp')),
         presets.map(p=>h('div',{key:p.name,style:line},h('span',{style:{flex:1,minWidth:60}},p.name),
-          button(t('presetApply'),async()=>{if(await change('preset',p.values))persist(p.home)},{'data-apply':'',disabled}),
+          button(t('presetApply'),async()=>{if(await change('preset',Object.fromEntries(localKeys.map(k=>[k,p.values[k]]))))persist(p.home)},{'data-apply':'',disabled}),
           button(t('presetUpdate'),()=>store(presets.map(row=>row===p?capture(p.name):row)),{'data-update':'',disabled}),
           button(t('presetCopy'),()=>copy(p),{'data-copy':'',disabled:presets.length>=16}),
           button(t('presetDelete'),()=>store(presets.filter(row=>row!==p)),{'data-remove':''}))),
@@ -466,7 +466,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         h('select',{'data-direct':k,style:menu,value:cfg[k],disabled:disabled||!cfg.directReady,onChange:e=>change(k,e.target.value)},
           opts.map(v=>h('option',{key:v,value:v},t('direct'+v[0].toUpperCase()+v.slice(1))))))
     }
-    const hints={auto:'autoDesc',delegate:'guide',adaptive:'adaptiveHelp',scopes:'scopeHelp',consult:'consultInfo',moa:'moaInfo',incident:'incidentHelp',checkCache:'cacheHelp',manualCache:'manualHelp',ai:'consent',recent:'sharing',ghost:'neo',brief:'briefInfo'}
+    const hints={auto:'autoDesc',delegate:'guide',adaptive:'adaptiveHelp',scopes:'scopeHelp',consult:cfg.moa?'moaInfo':'consultInfo',moa:'moaInfo',incident:'incidentHelp',checkCache:'cacheHelp',manualCache:'manualHelp',ai:'consent',recent:'sharing',ghost:'neo',brief:'briefInfo'}
     const requires={consult:'advisor',manualCache:'advisor',moa:'consult',incident:'consult',checkCache:'consult',ghost:'neo',ai:'neo',recent:'ai',reuse:'ai'}
     function setting(k){
       const wrap=(...children)=>h('div',{key:k,'data-setting':k,style:{...stack,gap:4}},...children)

@@ -112,6 +112,38 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call()['council'],'off')
         self.send.assert_not_called()
 
+    def test_consent_epoch_and_direct_receipt(self):
+        box=self.rpc['settings'].__self__
+        with patch.object(box.ctx,'toolbox_direct',Mock(return_value=''),create=True):
+            self.set('dispatch','always')
+            event=dict(session_id='a',turn_id='t')
+            box.start(**event,platform='desktop',user_message='Verify UI')
+            batch=dict(tool_name='delegate_task',args={'tasks':[{'goal':'Check files'}]},**event)
+            self.assertFalse(box.dependency(**batch))
+            self.assertNotEqual(box.collab['a']['guidance'],'none')
+            other=tb.Toolbox(box.ctx)
+            for value in ('off','always'):
+                self.assertEqual(other.settings(dict(name='dispatch',value=value),session_id='a')['dispatch'],value)
+            self.assertEqual(box.dependency(**batch)['action'],'block')
+
+    def test_invalid_mode_keeps_turn(self):
+        self.set('depth','deep');self.hooks['pre_llm_call'](session_id='a',turn_id='a1',platform='desktop',user_message='Verify UI')
+        before=self.call('collaboration');self.assertEqual(before['depth'],'deep')
+        self.assertEqual(self.call(name='mode',value='invalid'),tb.DENIED)
+        self.assertEqual(self.call('collaboration'),before)
+
+    def test_preserve_worker_guards(self):
+        self.set('adaptive',True);self.set('scopes',True)
+        preset=dict(neo=True,auto=False,ghost=False,delegate=False,adaptive=False,scopes=False)
+        cfg=self.call(name='preset',value=preset)
+        self.assertTrue(cfg['adaptive'] and cfg['scopes'])
+
+    def test_approval_and_mixed_counts(self):
+        self.assertIsNone(tb.next_intent('Awaiting your approval, the deployment failed.'))
+        self.assertIsNone(tb.next_intent('Tests passed, 0 failed'))
+        for text in ('2 failures and 0 errors','0 failures, 2 errors','2 errors, 0 failures'):
+            self.assertEqual(tb.next_intent(text),'failure')
+
     def test_direct_modes_are_chat_scoped(self):
         self.assertEqual(self.call()['council'],'off')
         self.assertEqual(self.call()['dispatch'],'off')
@@ -442,7 +474,7 @@ class Contract(unittest.TestCase):
             self.assertEqual(tb.next_intent(reply),kind,reply)
 
     def test_local_preset_cannot_copy_consent(self):
-        preset=dict(auto=True,delegate=True,adaptive=True,neo=True,ghost=True,scopes=False)
+        preset=dict(auto=True,delegate=True,neo=True,ghost=True)
         for key in ('recent','advisor','consult','ai','moa','strict','workerLimit','advisorRoute'):
             self.assertEqual(self.call(name='preset',value={**preset,key:True}),tb.DENIED)
         self.assertEqual(self.call(name='preset',value={'auto':1}),tb.DENIED)

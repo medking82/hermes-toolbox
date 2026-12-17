@@ -179,10 +179,15 @@ GAPS = (('prStatus',r'\bPR\b|pull request|合并|合併|维护者|維護者'),
 
 def next_intent(text):
     for line in reversed(re.split(r'[。！？!?;；\n]|\.\s+',text[-1800:])):
+        if re.search(r'(?i)(?:等(?:待)?你|请|請)(?:确认|確認)|awaiting your approval',line):
+            break
         line = re.split(r'但(?:是)?|然而|不过|\b(?:but|however)\b',line,flags=re.I)[-1]
         # A later outcome supersedes an earlier failure, not the reverse.
+        counts = re.findall(r'(?i)\b(\d+)\s+(?:errors?|failures?|failed)\b',line)
+        if counts and any(n.strip('0') for n in counts):
+            return 'failure'
         last = re.split(r'[,，]', line)[-1]
-        if re.search(r'(?i)重[试試]成功|已恢[复復]正常|已[经經]落[实實]|(?:未出[现現]|[没沒]有)[报報][错錯]|未出[现現][错錯][误誤]|\b0 (?:errors?|failures?)\b',last):
+        if re.search(r'(?i)重[试試]成功|已恢[复復]正常|已[经經]落[实實]|(?:未出[现現]|[没沒]有)[报報][错錯]|未出[现現][错錯][误誤]|\b0 (?:errors?|failures?|failed)\b',last):
             break
         if last != line and re.search(INTENTS[0][1],last,re.I):
             line = last
@@ -362,11 +367,12 @@ class Toolbox:
                 name, value = params['name'], params['value']
                 if name == 'preset':
                     # Local preferences only. Do not replay consent, routing or worker limits.
+                    fields={'neo','ghost','auto','delegate'}
                     if (cfg['strict'] or not isinstance(value,dict)
-                            or set(value) != {'neo','ghost','auto','delegate','adaptive','scopes'}
+                            or set(value) not in (fields,fields|{'adaptive','scopes'})
                             or not all(type(v) is bool for v in value.values())):
                         return DENIED
-                    cfg.update(value,mode='custom')
+                    cfg.update({k:value[k] for k in fields},mode='custom')
                     self.collab.pop(sid,None)
                     name, value = 'neo', cfg['neo']
                 if not isinstance(name,str) or name not in cfg or type(value) is not type(cfg[name]):
@@ -392,6 +398,8 @@ class Toolbox:
                     cfg['mode']='custom'
                 if name=='consult' and value and cfg['council']!='off':
                     return DENIED
+                if name=='mode' and (value not in ('normal','smart','deep','custom') or (cfg['strict'] and value!='custom')):
+                    return DENIED
                 if name=='strict' or (name=='mode' and value!='custom'):
                     cfg.update(council='off',dispatch='off')
                 if name in ('council','dispatch','routing','mode','strict',*PICKS):
@@ -416,8 +424,6 @@ class Toolbox:
                 if name in ('incident','checkCache','moa') and value and not cfg['consult']:
                     return DENIED
                 if name=='mode':
-                    if value not in ('normal','smart','deep','custom') or (cfg['strict'] and value!='custom'):
-                        return DENIED
                     if value!='custom':
                         cfg.update(auto=value!='normal',delegate=value=='deep')
                     if value=='normal':
@@ -644,7 +650,10 @@ class Toolbox:
                     row['direct']=active()
                     if cfg['dispatch']!='off' and row['direct']:
                         sample=text[:4000] if isinstance(text,str) else ''
+                        row['dispatch_epoch']=direct_epoch
                         guide=cfg['dispatch']=='always' or bool(RISK.search(sample) or COMPLEX.search(sample))
+                        if guide:
+                            row['guidance']='manual' if cfg['dispatch']=='always' else 'risk'
                         advice+='If authorized to delegate, include exactly one [role:research], [role:implement], [role:analyze] or [role:review] in each task context after any required markers.\n'
             except Exception:
                 row['direct']=False
@@ -804,9 +813,12 @@ class Toolbox:
                     return {'action':'block','message':'Missing or stale Toolbox dependency. Verify locally.'}
         if session_id:
             try:
-                cfg=self.read(session_id)[1]
+                with self.state_transaction():
+                    key,cfg=self.read(session_id)
+                    epoch=self.ctx.state.get('direct_'+key)
                 current=self.collab.get(session_id,{})
-                if cfg['dispatch']!='off' and (action!='spawn' or current.get('turn')!=turn_id or not current.get('direct')):
+                if cfg['dispatch']!='off' and (action!='spawn' or current.get('turn')!=turn_id or not current.get('direct')
+                        or not epoch or current.get('dispatch_epoch')!=epoch):
                     return {'action':'block','message':'No verified Toolbox worker route. Continue locally.'}
                 if cfg['strict']:
                     return {'action':'block','message':'No verified same-account route for this child. Continue locally.'}
