@@ -6,17 +6,106 @@ import toolbox_team as team
 
 
 class Routing(unittest.TestCase):
+    def fixture(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tests'))
+        from importlib import import_module
+        fixture=import_module('test_toolbox').Contract()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        return fixture
+
+    def test_depth_check_reaches_tool_result_without_dispatch(self):
+        import json
+        from tools.calls import _apply_transform_tool_result_hook
+        from tools.context import CallIds
+        from hermes_cli import lifecycle
+        fixture=self.fixture()
+        fixture.set('depth','auto')
+        fixture.hooks['pre_llm_call'](session_id='a',turn_id='test',platform='desktop',user_message='修改标题')
+        def hook(name,**kw):
+            return [fixture.hooks[name](**kw)]
+        with patch.object(lifecycle,'has_hook',return_value=True),patch.object(lifecycle,'invoke_hook',side_effect=hook):
+            def run(call,tool,result):
+                ids=CallIds(session_id='a',turn_id='test',tool_call_id=call)
+                return json.loads(_apply_transform_tool_result_hook(tool,{},json.dumps(result),10,ids))
+            write=run('w','patch',dict(success=True,verified=True))
+            self.assertIn('toolbox_depth',write)
+            self.assertEqual(fixture.call('collaboration')['depth'],'deep')
+            self.assertNotIn('toolbox_depth',run('e1','terminal',dict(exit_code=1)))
+            self.assertIn('toolbox_depth',run('e2','terminal',dict(exit_code=1)))
+            report=fixture.call('collaboration')
+            self.assertEqual(report['depth'],'rigorous')
+            self.assertEqual(report['depthChecks'],['edit','retry'])
+            self.assertEqual(report['delegation'],'unobserved')
+            fixture.send.assert_not_called()
+
+    def test_same_defect_four_depths(self):
+        """Replay identical local work; the driver, not a model, chooses the edits."""
+        import json, subprocess, sys, tempfile
+        from pathlib import Path
+        from tools.calls import _apply_transform_tool_result_hook
+        from tools.context import CallIds
+        from hermes_cli import lifecycle
+        for mode in ('normal','deep','rigorous','auto'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                fixture=self.fixture()
+                fixture.set('depth',mode)
+                start=fixture.hooks['pre_llm_call'](session_id='a',turn_id='same',platform='desktop',user_message='修复边界错误')
+                root=Path(tmp)
+                (root/'test_limit.py').write_text('import unittest\nfrom limit import allowed\nclass Case(unittest.TestCase):\n def test_boundary(self):\n  self.assertTrue(allowed(4))\n  self.assertFalse(allowed(5))\n')
+                code=root/'limit.py'
+                code.write_text('def allowed(n): return n < 4\n')
+                def invoke(name,**kw):
+                    return [fixture.hooks[name](**kw)]
+                def event(i,tool,args,data):
+                    ids=CallIds(session_id='a',turn_id='same',tool_call_id=str(i))
+                    fixture.hooks['pre_tool_call'](tool_name=tool,args=args,**ids.hook_kwargs())
+                    wire=_apply_transform_tool_result_hook(tool,args,json.dumps(data),1,ids)
+                    value=json.loads(wire)
+                    hint=value.pop('toolbox_depth','')
+                    self.assertEqual(value,data)
+                    return hint
+                def run(i,expected,command='python -m unittest test_limit'):
+                    p=subprocess.run([sys.executable,'-B',*command.split()[1:]],cwd=tmp,capture_output=True,timeout=8)
+                    self.assertEqual(p.returncode,expected)
+                    return event(i,'terminal',dict(command=command,workdir=tmp),dict(exit_code=p.returncode))
+                def edit(i,condition):
+                    code.write_text('def allowed(n): return '+condition+'\n')
+                    return event(i,'write_file',dict(path=str(code)),dict(bytes_written=code.stat().st_size,verified=True))
+                def state():
+                    return fixture.call('collaboration').get('recheck')
+                with patch.object(lifecycle,'has_hook',return_value=True),patch.object(lifecycle,'invoke_hook',side_effect=invoke):
+                    run(1,1)
+                    retry=run(2,1)
+                    first=edit(3,'n <= 5')
+                    wrong=run(4,1)
+                    pending=state()
+                    edit(5,'n <= 4')
+                    run(6,0,'python -m unittest -h')
+                    unrelated=state()
+                    passed=run(7,0)
+                    final=state()
+                    self.assertEqual('counterexample' in passed,mode in ('rigorous','auto'))
+                    self.assertFalse(run(9,0))
+                    print(mode, 'start:',bool(start),'retry:',bool(retry),'edit:',bool(first),'retest:',pending,unrelated,final)
+                    fixture.send.assert_not_called()
+                    if mode=='normal':
+                        self.assertFalse(any([start,retry,first,wrong,pending,unrelated,final]))
+                    else:
+                        self.assertTrue(retry and first)
+                        self.assertEqual((pending,unrelated,final),('failed','pending','passed'))
+                        self.assertIn('still fails',wrong)
+                        self.assertNotIn(tmp,str(fixture.call('collaboration')))
+                        edit(8,'n < 4')
+                        self.assertEqual(state(),'pending')
+
     def test_integrated_hook_to_native_spawn(self):
         from agent import toolbox_team as host
         from agent.subagents.spawn import _routes_for
         from hermes_cli.plugins_context import PluginContext
-        from pathlib import Path
-        import sys
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tests'))
-        from test_toolbox import Contract
-        fixture=Contract()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
+        fixture=self.fixture()
         ctx=fixture.rpc['settings'].__self__.ctx
         ctx.plugin_id='hermes-toolbox'
         ctx.toolbox_direct=lambda *args: PluginContext.toolbox_direct(ctx,*args)

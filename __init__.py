@@ -17,8 +17,9 @@ import unicodedata
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False, mode='normal')
 PICKS = tuple('pick_'+role for role in ('advisor','research','implement','analyze','review'))
-DEFAULTS.update(council='off',dispatch='off',routing='smart',**dict.fromkeys(PICKS,'smart'))
-VERSION = '3.4.0'
+DEPTHS = ('normal','deep','rigorous','auto')
+DEFAULTS.update(depth='normal',council='off',dispatch='off',routing='smart',**dict.fromkeys(PICKS,'smart'))
+VERSION = '3.4.2'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -60,6 +61,44 @@ def category(text):
     return None
 COMPLEX = re.compile(r'(?i)\b(?:refactor\w*|cross-module|state machine|rewrite|porting)\b|重构|重構|跨模块|跨模組|移植|状态机|狀態機|リファクタ|리팩터링')
 NO_TEAM = re.compile(r'(?i)(?:禁止|不要|不用|不得|请勿|請勿|别|別)(?:自动|自動|使用|调用|調用|再|任何|其他|\s)*(?:委派|委托|委託|协作|協作|子代理|派发|派發)|\b(?:no|do not|don.t|never)\s+(?:(?:use|any|auto|automatic|automatically|call)\s+)*(?:sub[- ]?agents?|delegat\w*|delegate_task)\b|\bwork locally\b')
+
+
+DIAGNOSE = re.compile(r'(?i)\b(why|debug\w*|diagnos\w*|intermittent|verify|root cause|uncertain|failed)\b|根因|原因|排查|定位|复现|復現|失效|验证|驗證|不确定|不確定|故障|検証|원인')
+
+
+def depth_plan(setting, text):
+    if setting != 'auto':
+        return setting
+    if RISK.search(text):
+        return 'rigorous'
+    return 'deep' if DIAGNOSE.search(text) or COMPLEX.search(text) else 'normal'
+
+
+TEST_COMMAND = re.compile(r'(?:(?:[\w./-]+/)?(?:python(?:3(?:\.\d+)?)? -m (?:unittest|pytest)|pytest)|(?:npm|pnpm|cargo|go) test)(?: [\w./:=+-]+)*')
+
+
+def test_fingerprint(row,args):
+    command=args.get('command') if isinstance(args,dict) else None
+    if (not isinstance(command,str) or len(command)>4096 or args.get('background')
+            or not TEST_COMMAND.fullmatch(command) or set(command.split()) & {'-h','--help','--version','--collect-only'}):
+        return None
+    # Never store commands, output or paths. Compare explicit arguments only.
+    scope=(command,args.get('workdir'),args.get('session'),args.get('pty',False))
+    if 'depthSalt' not in row:
+        row['depthSalt']=secrets.token_bytes(16)
+    return hashlib.blake2b(json.dumps(scope).encode(),key=row['depthSalt'],digest_size=16).digest()
+
+
+def depth_hint(level):
+    if level == 'normal':
+        return ''
+    hint = ('Keep scope fixed. Identify the original outcome and test the assumption most likely to change it. '
+            'Trace a symptom to its cause. Verify the outcome directly, not just a proxy. ')
+    if level == 'rigorous':
+        hint += ('Test a plausible alternative with a counterexample or independent evidence. '
+                 'If results conflict, revise the claim and retest against the original criterion. ')
+    return hint + ('Stop when supported; if blocked, name the missing evidence. Keep the answer concise. '
+                   'This grants no tools, delegation or sharing.\n')
 
 
 def payload(result):
@@ -278,6 +317,8 @@ class Toolbox:
         saved = self.ctx.state.get(key, {})
         values = {name: saved.get(name) if type(saved.get(name)) is type(default) else default
                   for name, default in DEFAULTS.items()}
+        if values['depth'] not in DEPTHS:
+            values['depth']='normal'
         if (values['strict'] or values['routing'] not in ('smart','main','custom') or
                 any(values[k] not in ('off','smart','always') for k in ('council','dispatch'))):
             values.update(council='off',dispatch='off')
@@ -329,6 +370,8 @@ class Toolbox:
                     self.collab.pop(sid,None)
                     name, value = 'neo', cfg['neo']
                 if not isinstance(name,str) or name not in cfg or type(value) is not type(cfg[name]):
+                    return DENIED
+                if name=='depth' and value not in DEPTHS:
                     return DENIED
                 if name in ('council','dispatch','routing',*PICKS):
                     if (cfg['strict'] or not callable(getattr(self.ctx,'toolbox_direct',None))) and value!='off':
@@ -438,7 +481,9 @@ class Toolbox:
     def valid_draft(values):
         if not isinstance(values,dict) or not values:
             return False
-        if any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items() if k!='mode'):
+        if values.get('depth','auto') not in DEPTHS:
+            return False
+        if any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items() if k not in ('mode','depth')):
             return False
         if 'mode' not in values or values['mode']=='custom':
             return True
@@ -479,7 +524,7 @@ class Toolbox:
                 key,cfg = self.read(sid)
                 if not self.ctx.state.get(key,{}):
                     mode='deep' if values.get('auto') and values.get('delegate') else 'smart' if values.get('auto') else 'custom' if values.get('delegate') or values.get('advisor') else 'normal'
-                    self.ctx.state.set(key,{**cfg,'mode':mode,**values})
+                    self.ctx.state.set(key,{**cfg,'mode':mode,'depth':'auto',**values})
 
     @staticmethod
     def protects_workers(cfg):
@@ -502,13 +547,19 @@ class Toolbox:
         with self.lock:
             self.adopt(session_id, _.get('conversation_history'), _.get('is_first_turn'))
             previous=self.collab.get(session_id)
-            if previous and previous['turn']==turn_id and (previous.get('consultation') or 'ceiling' in previous or 'direct' in previous):
+            if previous and previous['turn']==turn_id and (previous.get('consultation') or 'ceiling' in previous or 'direct' in previous or 'depth' in previous):
                 return ''
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
             # Read both consent generations with the switches, never across a settings write.
             with self.state_transaction():
                 key, cfg = self.read(session_id)
+                # Seed only untouched Desktop chats, under the same lock as draft adoption and writes.
+                if (_.get('is_first_turn') is True and _.get('platform')=='desktop'
+                        and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True)
+                        and not self.ctx.state.get(key,{})):
+                    cfg.update(mode='smart',auto=True,neo=True,depth='auto')
+                    self.ctx.state.set(key,cfg)
                 neo_epoch=self.ctx.state.get('neo_consent_'+key)
                 advisor_epoch=self.ctx.state.get('consent_'+key)
                 direct_epoch=self.ctx.state.get('direct_'+key)
@@ -548,6 +599,9 @@ class Toolbox:
                     _.get('platform')=='desktop' and not _.get('parent_session_id') and
                     not self.ctx.in_delegated_child(include_subprocesses=True)) else None
             row=self.collab[session_id]
+            if (cfg['depth']!='normal' and _.get('platform')=='desktop' and not _.get('parent_session_id')
+                    and isinstance(text,str) and text.strip() and not self.ctx.in_delegated_child(include_subprocesses=True)):
+                row.update(depth=depth_plan(cfg['depth'],text),depthSetting=cfg['depth'])
             if cfg['dispatch']!='off' or cfg['council']!='off':
                 row['direct']=False
             if cfg['consult']:
@@ -572,13 +626,15 @@ class Toolbox:
                 self.pending[session_id]=row
         question=_.get('user_message') if topic and cfg['moa'] else None
         advice = self.consult_once(session_id,turn_id,topic,row,cfg['advisorRoute'],question) if topic else ''
+        advice += depth_hint(row.get('depth','normal'))
         if ('direct' in row and not denied and not cfg['strict'] and _.get('platform')=='desktop'
                 and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True)):
             msg=_.get('user_message')
             def active():
                 with self.state_transaction():
                     return (self.collab.get(session_id) is row and direct_epoch is not None
-                            and self.ctx.state.get('direct_'+key)==direct_epoch and self.read(session_id)[1]==cfg)
+                            and self.ctx.state.get('direct_'+key)==direct_epoch
+                            and dict(self.read(session_id)[1],depth=cfg['depth'])==cfg)
             safe_msg=(isinstance(msg,str) and msg.strip() and len(msg)<=4000 and not CONTINUE.fullmatch(msg)
                       and not restricted_text(msg) and not PRIVATE.search(msg) and not LOCAL_ONLY.search(msg))
             consult=safe_msg and (cfg['council']=='always' or (cfg['council']=='smart' and category(msg)))
@@ -689,6 +745,12 @@ class Toolbox:
         with self.lock:
             item = self.collab.get(session_id)
             report={k:v for k,v in item.items() if k in ('guidance','delegation','models','ms','consultation','advisorModel','check','stages')} if item else {'guidance':'unknown','delegation':'unobserved'}
+            if item and 'depth' in item:
+                report['depth']=item['depth']
+                report['depthChecks']=sorted(item.get('depthChecks',()))
+                results=item.get('depthTests',{}).values()
+                if results:
+                    report['recheck']='failed' if 'failed' in results else 'pending' if 'pending' in results else 'passed'
             if item and 'trigger' in item:
                 report['trigger']=item['trigger']
             if item and ('ceiling' in item or self.read(session_id)[1]['workerLimit']>=0):
@@ -716,6 +778,13 @@ class Toolbox:
             return [used,limit]
 
     def dependency(self, *, tool_name=None,args=None,session_id=None,turn_id=None,**_):
+        if tool_name=='terminal' and _.get('tool_call_id'):
+            with self.lock:
+                row=self.collab.get(session_id)
+                if row and row['turn']==turn_id and 'depth' in row:
+                    token=test_fingerprint(row,args)
+                    if token and len(row.get('depthStarted',{}))<64:
+                        row.setdefault('depthStarted',{})[_.get('tool_call_id')]=(token,row.get('editEpoch',0))
         if tool_name!='delegate_task' or not isinstance(args,dict):
             return
         action=args.get('action') or 'spawn'
@@ -777,10 +846,75 @@ class Toolbox:
         if advice:
             return json.dumps({**data,'toolbox_check':advice},ensure_ascii=False)
 
+    def depth_check(self,sid,turn,call,tool,status,result,args):
+        if not sid or not turn or not isinstance(call,str) or not call or tool=='delegate_task':
+            return
+        with self.lock:
+            row=self.collab.get(sid)
+            if not row or row['turn']!=turn or 'depth' not in row:
+                return
+            seen=row.setdefault('depthEvents',set())
+            if call in seen or len(seen)>=1024:
+                return
+            seen.add(call)
+            data=payload(result)
+            failed=tool_failed(tool,status,data)
+            retest_failed=recovered=False
+            edited=tool in ('patch','write_file') and data and not failed and status in ('ok','success')
+            if edited:
+                row['editEpoch']=row.get('editEpoch',0)+1
+                row['depthTests']=dict.fromkeys(row.get('depthTests',{}),'pending')
+            if tool=='terminal':
+                started=row.get('depthStarted',{}).pop(call,None)
+                token=test_fingerprint(row,args)
+                code=data.get('exit_code')
+                if (token and started==(token,row.get('editEpoch',0)) and type(code) is int
+                        and not data.get('error') and status in ('ok','success','error')):
+                    tests=row.setdefault('depthTests',{})
+                    if code!=0 and (token in tests or len(tests)<16):
+                        retest_failed=token in tests and bool(row.get('editEpoch'))
+                        tests[token]='failed'
+                    elif code==0 and not failed and token in tests:
+                        recovered=tests[token]!='passed' and bool(row.get('editEpoch'))
+                        tests[token]='passed'
+                        recovered=recovered and all(value=='passed' for value in tests.values())
+            row['depthFailures']=row.get('depthFailures',0)+1 if failed else 0
+            if not data or 'toolbox_depth' in data:
+                return
+            if recovered and row['depth']=='rigorous':
+                key='counterexample'
+                hint=('The tracked command now exits zero. Check one counterexample at the same boundary '
+                      'if not already covered. Do not expand the task or claim wider coverage.')
+            elif retest_failed:
+                key='recheck'
+                hint=('The same test command still fails after the edit. Treat the fix as unverified. '
+                      'Compare the failure with the baseline and test a different cause before claiming success.')
+            elif row['depthFailures']>=2:
+                key='retry'
+                hint=('Two failures. Stop repeating the approach. Test an alternative explanation with a '
+                      'discriminating check, or report the blocker. Do not widen scope.')
+            elif edited:
+                key='edit'
+                hint=('A write is not acceptance. Verify the original outcome with a relevant before/after '
+                      'check. Distinguish a simulated pass from observed behavior.')
+            else:
+                return
+            checks=row.setdefault('depthChecks',set())
+            if key in checks:
+                return
+            checks.add(key)
+            if row['depthSetting']=='auto':
+                if key in ('retry','recheck'):
+                    row['depth']='rigorous'
+                elif row['depth']=='normal':
+                    row['depth']='deep'
+            return json.dumps({**data,'toolbox_depth':hint},ensure_ascii=False)
+
     def receipt(self, *, tool_name=None,args=None,result=None,session_id=None,turn_id=None,status=None,**kw):
         check=self.incident_check(session_id,turn_id,kw.get('tool_call_id'),tool_name,status,result)
-        if check:
-            return check
+        depth=self.depth_check(session_id,turn_id,kw.get('tool_call_id'),tool_name,status,check or result,args)
+        if depth or check:
+            return depth or check
         if (tool_name!='delegate_task' or not isinstance(args,dict) or args.get('action','spawn')!='spawn'
                 or status not in ('ok','success') or not session_id or not turn_id):
             return

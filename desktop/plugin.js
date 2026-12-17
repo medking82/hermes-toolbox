@@ -4,11 +4,27 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.4.0'}
+const release={version:'3.4.2'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  depthTitle:['Review depth','思考深度','思考深度','検証の深さ','검토 깊이'],
+  depth_normal:['Normal','普通','普通','通常','일반'],depth_deep:['Deep','深入','深入','深く','심층'],
+  depth_rigorous:['Rigorous','严谨','嚴謹','厳密','엄밀'],depth_auto:['Auto','自动','自動','自動','자동'],
+  why_normal:['Answer directly with no extra review prompts.','直接处理，不额外提示复核。','直接處理，不額外提示複核。','追加の検証指示なしで回答します。','추가 검토 지시 없이 답합니다.'],
+  why_deep:['Trace the cause and check the original outcome.','追查根因，检验关键假设，核对原始目标。','追查根因，檢驗關鍵假設，核對原始目標。','原因と前提を調べ、元の目的に照らして確認します。','원인과 가정을 점검하고 원래 목표에 맞는지 확인합니다.'],
+  why_rigorous:['Challenge the explanation with a counterexample. Revise and retest if it fails.','用反例检验判断。证据冲突时，修正结论再验证。','用反例檢驗判斷。證據衝突時，修正結論再驗證。','反例で検証し、矛盾があれば見直して再確認します。','반례로 판단을 검증하고 근거가 충돌하면 수정 후 재검증합니다.'],
+  why_auto:['Keep simple tasks direct. Check edits and challenge assumptions after two failures.','简单问题直接答，修改后核对效果，连续失败两次就换个假设验证。','簡單問題直接答，修改後核對效果，連續失敗兩次就換個假設驗證。','簡単な質問は直接回答。変更後は確認し、連続で失敗したら別の仮説を検証します。','간단한 질문에는 바로 답하고 수정 후 결과를 확인합니다. 두 번 실패하면 다른 가설을 검증합니다.'],
+  depthNote:['From the next turn. No change to models or permissions.','下轮生效，不改变模型或授权。','下輪生效，不改變模型或授權。','次のターンから。モデルや権限は変更しません。','다음 턴부터 적용됩니다. 모델과 권한은 유지됩니다.'],
+  depthOptions:['Models and permissions','模型与授权','模型與授權','モデルと権限','모델 및 권한'],
+  depthLast:['Last strategy','最近一轮策略','最近一輪策略','直近の方針','최근 전략'],
+  depthEdit:['Edit check prompted','已提示验证修改','已提示驗證修改','変更確認を指示','변경 확인 요청'],
+  depthRetry:['Alternative check prompted','已提示检验其他解释','已提示檢驗其他解釋','別の仮説の検証を指示','대안 검증 요청'],
+  retest_failed:['Test command failed','测试命令失败','測試指令失敗','テストコマンド失敗','테스트 명령 실패'],
+  retest_pending:['Edited since failure · rerun pending','修改后待重跑原测试','修改後待重跑原測試','変更後の再実行待ち','변경 후 재실행 대기'],
+  retest_passed:['Same test command returned 0','原测试命令重跑返回 0','原測試指令重跑回傳 0','同じテストコマンドの終了コード 0','같은 테스트 명령 종료 코드 0'],
+  depthCounter:['Boundary check prompted','已提示核对边界反例','已提示核對邊界反例','境界の反例確認を指示','경계 반례 확인 요청'],
   council:['MoA · second opinion','MoA · 顾问咨询','MoA · 顧問諮詢','MoA · 助言','MoA · 자문'],
   dispatch:['Delegation · workers','Delegation · 任务委派','Delegation · 任務委派','Delegation · 委任','Delegation · 위임'],
   routing:['Model routing','模型调度','模型調度','モデル選択','모델 선택'],
@@ -323,7 +339,9 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   }
   async function prepare(input){
     const d=draft
-    if(!d || !d.values || d.key!==scope())return input
+    if(!d || d.key!==scope())return input
+    // Session creation can publish the pre-hook defaults before the first turn seeds them.
+    if(!d.values){adopting=true;return input}
     const original=input.userText??input.text,settings=d.values
     try{
       if(!input.text.startsWith(original))throw Error()
@@ -332,6 +350,18 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       adopting=true
       return {...input,userText:original,text:input.text+'\n\n[toolbox:'+ticket+']'}
     }catch{host.notify({kind:'error',message:d.error});return null}
+  }
+  const recommended={mode:'smart',auto:true,delegate:false,advisor:false,neo:true,depth:'auto'}
+  const button=(label,action,props={})=>h('button',{type:'button',style:control,onClick:action,...props},label)
+  const modes=['normal','deep','rigorous','auto']
+  function Depth({cfg,t,change,saving}){
+    const active=cfg.depth||'normal'
+    return h('div',{style:{...stack,gap:6}},h('strong',null,t('depthTitle')),
+      h('div',{role:'group','aria-label':t('depthTitle'),style:{display:'grid',gridTemplateColumns:'repeat(4,minmax(0,1fr))',gap:5}},
+        modes.map(k=>button(t('depth_'+k),()=>change('depth',k),{key:k,'data-depth':k,'aria-pressed':active===k,
+          disabled:saving||!cfg.depth,style:{...control,padding:'8px 2px',fontWeight:k===active?650:400,
+            background:k===active?'var(--ui-bg-secondary)':'transparent',borderColor:k===active?'currentColor':'var(--ui-stroke-secondary)'}}))),
+      h('small',{'aria-live':'polite',style:muted},t('why_'+active)))
   }
   function Modes({cfg,t,change,saving}){
     const model=useValue(host.state.model)
@@ -372,6 +402,13 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     })
     useEffect(()=>{anchor.current?.scrollIntoView({block:'nearest'})},[page,edit])
     const busy=useValue(host.state.busy),model=useValue(host.state.model)
+    const [last,setLast]=useState(null)
+    useEffect(()=>{
+      if(page!=='partners')return
+      let live=true
+      call(sid,'collaboration').then(r=>{if(live&&current(sid))setLast(r)}).catch(()=>{if(live)setLast(null)})
+      return ()=>{live=false}
+    },[sid,page,busy])
     const title=k=>t(k==='auto'?'autoRisk':k)
     function persist(next){const clean=layout(next);ctx.storage.set('home34',clean);setHome(clean)}
     function store(next){ctx.storage.set('presets34',next);setPresets(next)}
@@ -380,7 +417,6 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       if(from<0||to<0||to>=order.length)return
       order.splice(to,0,...order.splice(from,1));persist({...home,order})
     }
-    const button=(label,action,props={})=>h('button',{type:'button',style:control,onClick:action,...props},label)
     const line={display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}
     const disabled=saving||cfg.strict
     const capture=name=>({name,values:Object.fromEntries(localKeys.map(k=>[k,!!cfg[k]])),home})
@@ -416,6 +452,14 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           button('↑',()=>move(k,i-1),{'aria-label':t('moveUp')+' '+title(k),disabled:!i}),
           button('↓',()=>move(k,i+1),{'aria-label':t('moveDown')+' '+title(k),disabled:i===home.order.length-1}))
       }),button(t('layoutReset'),()=>persist(defaults)))
+    function depthPicker(){
+      const summary=modes.includes(last?.depth)&&[t('depthLast')+' · '+t('depth_'+last.depth),
+        last.recheck?t('retest_'+last.recheck):last.depthChecks?.includes('edit')&&t('depthEdit'),
+        last.depthChecks?.includes('counterexample')?t('depthCounter'):last.depthChecks?.includes('retry')&&t('depthRetry')].filter(Boolean).join(' · ')
+      return h('div',{style:stack},h(Depth,{cfg,t,change,saving}),
+        h('small',{style:muted},t('depthNote')),
+        summary&&h('small',{style:muted},summary))
+    }
     function directChoice(k){
       const opts=k==='routing'?['smart','main','custom']:['off','smart','always']
       return h('label',{key:k,style:{...line,justifyContent:'space-between'}},h('span',null,t(k),k!=='routing'&&directOn(cfg,k)&&enabledDot(k,activity[k])),
@@ -449,18 +493,21 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           {key:k,'data-page':k,'aria-pressed':page===k,style:{...control,padding:'8px 3px',fontWeight:page===k?650:400,
             background:page===k?'var(--ui-bg-secondary)':'transparent',borderColor:page===k?'currentColor':'transparent'}}))),
       error&&h('small',{role:'alert'},t('error')),
-      page==='quick'?h('div',{style:stack},h(Modes,{cfg,t,change,saving}),profiles,
-        button(t(edit?'layoutDone':'layoutEdit'),()=>editing(!edit),{'data-edit':''}),
+      page==='quick'?h('div',{style:stack},h(Depth,{cfg,t,change,saving}),h(Modes,{cfg,t,change,saving}),
         edit?editor():h('details',{key:String(home.expanded),open:home.expanded},h('summary',{style:{cursor:'pointer'}},t('common')),
-          h('div',{style:{...stack,paddingTop:8}},home.order.filter(k=>home.pins.includes(k)).map(setting)))):
-      page==='partners'?h('div',{style:stack},cfg.strict&&h('small',null,t('locked')),
+          h('div',{style:{...stack,paddingTop:8}},home.order.filter(k=>home.pins.includes(k)).map(setting))),
+        button(t(edit?'layoutDone':'layoutEdit'),()=>editing(!edit),{'data-edit':''}),profiles):
+      page==='partners'?h('div',{style:stack},depthPicker(),cfg.strict&&h('small',null,t('locked')),
+        h('details',{'data-depth-options':''},h('summary',{style:{cursor:'pointer',paddingBlock:6}},t('depthOptions')),
+        h('div',{style:stack},
         h('small',{style:muted},t(cfg.directReady?'directInfo':'directStock')),
         ['council','dispatch','routing'].map(directChoice),
         cfg.routing==='custom'&&['pick_advisor','pick_research','pick_implement','pick_analyze','pick_review'].map(k=>
           h('label',{key:k+cfg[k],style:{...line,justifyContent:'space-between'}},t(k),h('input',{style:{...menu,minWidth:0,width:'62%'},disabled:disabled||!cfg.directReady,
             defaultValue:cfg[k],placeholder:'smart / main / model ID',maxLength:80,onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur()}},
             onBlur:e=>{const v=e.target.value.trim()||'smart';if(v!==cfg[k])change(k,v)}}))),
-        setting('workerLimit'),setting('neo'),
+        setting('workerLimit'))),
+        h('small',{style:muted},['council','dispatch'].map(k=>t(k)+' · '+t('direct'+(directOn(cfg,k)?cfg[k]==='always'?'Always':'Smart':'Off'))).join(' / ')),
         h('details',null,h('summary',{style:{cursor:'pointer'}},t('directMore')),
           h('div',{style:{...stack,paddingTop:8}},shortcuts.filter(k=>!['workerLimit','neo'].includes(k)).map(setting)))):
         h('div',{style:stack},h('strong',null,model),h(Runtime,{sid,t,busy,expanded:true})))
@@ -496,19 +543,25 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       return ()=>{if(!--d.views && draft===d)draft=undefined}
     },[key])
     if(sid ? (!current(sid)||box.sid!==sid||!box.cfg) : !key)return null
-    const cfg=sid?box.cfg:draft?.key===key?draft.values:null
+    const cfg=sid?box.cfg:(draft?.key===key&&draft.values)||recommended
     function change(name,value){
       if(sid)return save(name,value)
       if(!draft||draft.key!==key||scope()!==key)return
       const settings=name==='mode'&&value!=='custom'?{auto:value!=='normal',delegate:value==='deep',advisor:false}:{}
-      draft.values={...draft.values,...settings,[name]:value};draft.error=t('error');update({})
+      draft.values={...recommended,...draft.values,...settings,[name]:value};draft.error=t('error');update({})
     }
     const row=(name,desc)=>h(ToggleRow,{wide:true,label:t(name),description:desc?t(desc):undefined,
       checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
-    return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'),
-      (council||dispatch)&&enabledDot('team',activity.council||activity.dispatch))),
+    const icon=(d,size)=>h('svg',{'aria-hidden':true,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round',style:{width:size,height:size,flexShrink:0}},h('path',{d}))
+    return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{
+      size:'sm',variant:'ghost',type:'button','data-toolbox-trigger':'','aria-label':t('team'),title:t('team'),
+      style:{display:'inline-flex',alignItems:'center',gap:5,paddingInline:8,borderRadius:9,
+        background:opened?'var(--ui-bg-secondary)':undefined,border:'1px solid var(--ui-stroke-secondary)'}},
+      icon('M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',16),t('team'),
+      (council||dispatch)&&enabledDot('team',activity.council||activity.dispatch),icon(opened?'M5 9l7 7 7-7':'M5 15l7-7 7 7',12))),
       h('style',null,pulseCss),
       h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(420px,90vw)',padding:'0 12px 12px',maxHeight:'min(76vh,650px)',overflowY:'auto'}},
+        !sid&&h(Depth,{cfg,t,change,saving:box.saving}),
         sid?h(Tools,{key:sid,sid,cfg,t,change,saving:box.saving,error:box.error,activity}):h(Modes,{cfg,t,change,saving:box.saving}),
         !sid&&row('neo'),
         !sid&&cfg?.mode==='custom'&&h('div',{style:stack},row('advisor','manual'),row('delegate','guide')),

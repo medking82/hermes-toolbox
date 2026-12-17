@@ -18,6 +18,100 @@ with patch.dict(sys.modules,{'toolbox':tb}):
 
 
 class Contract(unittest.TestCase):
+    def test_recommended_desktop_first_turn(self):
+        start=self.hooks['pre_llm_call']
+        event=dict(turn_id='one',platform='desktop',is_first_turn=True,user_message='你好')
+        self.assertFalse(start(session_id='a',**event))
+        cfg=self.call()
+        self.assertEqual((cfg['mode'],cfg['depth'],cfg['workerLimit'],cfg['routing']),('smart','auto',-1,'smart'))
+        self.assertTrue(cfg['neo'] and cfg['auto'])
+        self.assertEqual((cfg['council'],cfg['dispatch']),('off','off'))
+        self.assertFalse(any(cfg[k] for k in ('ai','recent','advisor','delegate','consult','moa')))
+        self.set('neo',False);self.set('depth','normal')
+        start(session_id='a',**dict(event,turn_id='again'))
+        self.assertFalse(self.call()['neo']);self.assertEqual(self.call()['depth'],'normal')
+        for i,override in enumerate((dict(platform='telegram'),dict(parent_session_id='x'),dict(is_first_turn=False))):
+            sid=f'other{i}'
+            start(session_id=sid,**dict(event,**override))
+            self.assertFalse(self.call(sid=sid)['neo'])
+        self.send.assert_not_called()
+
+    def test_recheck_rejects_other_directory_and_inflight_result(self):
+        self.set('depth','rigorous')
+        event=dict(session_id='a',turn_id='t',platform='desktop',user_message='修复测试')
+        self.hooks['pre_llm_call'](**event)
+        def start(i,folder='demo',command='pytest tests'):
+            data=dict(event,tool_call_id=i,tool_name='terminal',args=dict(command=command,workdir=folder))
+            self.hooks['pre_tool_call'](**data)
+            return lambda code:self.hooks['transform_tool_result'](**data,status='ok',result=json.dumps(dict(exit_code=code)))
+        start('first')(1)
+        slow=start('parallel')
+        self.hooks['transform_tool_result'](**event,tool_name='patch',tool_call_id='edit',status='ok',result='{"success":true}')
+        slow(0)
+        start('other','different')(0)
+        start('wrapped',command='pytest tests || true')(0)
+        self.assertEqual(self.call('collaboration').get('recheck'),'pending')
+        start('retry')(0)
+        self.assertEqual(self.call('collaboration').get('recheck'),'passed')
+        self.assertNotIn('pytest',str(self.call('collaboration')))
+        self.assertNotIn('recheck',self.call('collaboration',sid='b'))
+
+    def test_depth_takes_effect_next_turn_without_invalidating_grants(self):
+        grants=[]
+        def connect(sid,turn,valid,cfg,msg):
+            grants.append(valid)
+            return ''
+        with patch.object(self.rpc['settings'].__self__.ctx,'toolbox_direct',connect,create=True):
+            self.set('dispatch','smart')
+            self.set('depth','deep')
+            self.hooks['pre_llm_call'](session_id='a',turn_id='t',platform='desktop',user_message='Verify UI')
+            self.set('depth','normal')
+            self.assertTrue(grants[0]())
+            self.assertEqual(self.call('collaboration')['depth'],'deep')
+            self.set('dispatch','off')
+            self.assertFalse(grants[0]())
+
+    def test_depth_reacts_to_evidence_without_extra_workers(self):
+        self.set('depth','auto')
+        event=dict(session_id='a',turn_id='probe',platform='desktop',user_message='修改文字')
+        self.hooks['pre_llm_call'](**event)
+        def result(i,tool='terminal',body='{"exit_code":1}'):
+            return self.hooks['transform_tool_result'](**event,tool_call_id=i,tool_name=tool,result=body,status='ok')
+        self.assertIsNone(result('a'))
+        self.assertIsNone(result('a'))
+        check=result('b')
+        self.assertIsNotNone(check)
+        self.assertIn('alternative',json.loads(check)['toolbox_depth'])
+        self.assertEqual(json.loads(check)['exit_code'],1)
+        self.assertIsNone(result('c'))
+        self.assertIn('original outcome',json.loads(result('d','patch','{"success":true}'))['toolbox_depth'])
+        self.assertIsNone(result('e','patch','{"success":true}'))
+        self.assertEqual(self.call('collaboration')['depth'],'rigorous')
+        self.assertEqual(self.call()['workerLimit'],-1)
+        self.hooks['pre_llm_call'](**dict(event,turn_id='next'))
+        self.assertEqual(self.call('collaboration')['depth'],'normal')
+        self.assertIsNone(result('f','patch','{"success":true}'))
+        self.send.assert_not_called()
+
+    def test_depth_is_local_and_does_not_grant_calls(self):
+        event=dict(session_id='a',turn_id='d1',platform='desktop',user_message='定位预压缩未命中的原因')
+        start=self.hooks['pre_llm_call']
+        self.assertEqual(self.call().get('depth'),'normal')
+        self.assertFalse(start(**event))
+        self.assertEqual(self.call(name='depth',value='always'),tb.DENIED)
+        for mode in ('deep','rigorous','auto'):
+            self.set('depth',mode)
+            hint=start(**dict(event,turn_id=mode))
+            self.assertIn('original outcome',hint)
+            self.assertEqual('counterexample' in hint,mode=='rigorous')
+            self.assertEqual(self.call('collaboration')['depth'],'deep' if mode=='auto' else mode)
+        self.assertFalse(start(**dict(event,turn_id='easy',user_message='你好')))
+        self.assertIn('counterexample',start(**dict(event,turn_id='risk',user_message='迁移生产数据库')))
+        self.assertEqual(self.call(sid='b')['depth'],'normal')
+        self.assertEqual(self.call()['dispatch'],'off')
+        self.assertEqual(self.call()['council'],'off')
+        self.send.assert_not_called()
+
     def test_direct_modes_are_chat_scoped(self):
         self.assertEqual(self.call()['council'],'off')
         self.assertEqual(self.call()['dispatch'],'off')

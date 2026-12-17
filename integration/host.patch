@@ -250,10 +250,9 @@ index 4877ff19..698af53f 100644
  
 diff --git a/agent/subscription_summary.py b/agent/subscription_summary.py
 new file mode 100644
-index 00000000..e914bea8
 --- /dev/null
 +++ b/agent/subscription_summary.py
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,653 @@
 +"""Hermes ContextEngine: pin summaries to the active direct Codex or Claude subscription."""
 +from __future__ import annotations
 +
@@ -727,6 +726,7 @@ index 00000000..e914bea8
 +            return
 +        self.observe_main_response(response_id)
 +        self._binding.confirmed = True
++        self._binding.confirmed_request = request_id
 +        self.adopt_main_credential(agent)
 +
 +    def __init__(self, name):

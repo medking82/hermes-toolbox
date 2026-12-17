@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.4.0
+# Hermes Toolbox · 3.4.2
 
 Desktop-wide reading preferences default to the host layout. Optional 640, 768 and 960 px presets set the conversation and composer width variables. Compact diff wrapping targets chat diff rows only, depends on Desktop markup, and leaves virtualized file previews alone. Reset both controls or unload the plugin to restore host styling.
 
@@ -8,7 +8,17 @@ Manual advisor reuse is off by default. When enabled, the last complete result i
 
 ![Hermes Toolbox for Hermes Desktop](docs/hero.jpg)
 
-One community plugin for **Hermes Desktop 1.0.4 or later**. All features start off. Only the local default profile is supported.
+One community plugin for **Hermes Desktop 1.0.4 or later**. Only the local default profile is supported.
+
+New Desktop chats start with **Smart guidance, Auto depth and local next-prompt suggestions**. No setup is required. The first turn saves these preferences unless you already chose your own. Existing chats are not reset. Smart guidance can suggest splitting complex tasks; it does not authorize delegation. Advisor calls, direct delegation, AI predictions and history sharing remain opt-in. Open the sliders button **Toolbox** before sending or use **Quick controls** later to adjust depth.
+
+## Review depth
+
+In an existing chat, open **Toolbox → Model collaboration**. Normal adds no review prompts. Deep asks for a check of the assumption that could change the outcome. Rigorous also asks for a counterexample or an independent check and a retest if evidence conflicts. Auto uses local task and risk cues, starts simple requests at Normal, and escalates within the turn on edits or repeated errors.
+
+On non-Normal settings the first successful patch or file write and two consecutive tool failures can each add one local prompt to a structured tool result. The panel reports prompts issued, not proof that the model followed them. The setting applies to the next Desktop turn in this chat. It does not change provider reasoning effort, permissions, model routing or worker limits, and never starts another model by itself. Previously authorized collaboration remains separate under **Models and permissions**.
+
+For supported foreground test commands (simple unittest, pytest, npm/pnpm test, cargo test or go test invocations), the panel distinguishes failure, an edit awaiting a rerun, and a matching zero exit. A rerun that still fails prompts a comparison with the original failure. Rigorous also prompts a boundary check after recovery. Only explicit command arguments and execution context are matched by a per-turn keyed digest. The plugin does not execute commands, inspect test contents or infer task completion from an exit code. Shell chains, missing observations, changing implicit working directories and skipped tests limit what this indicator can establish.
 
 ## Compression receipts (3.3 integration)
 
@@ -26,7 +36,7 @@ Expand **Session activity** to see active workers across up to 32 in-memory comp
 
 Choose **Standard** for solo work, **Smart** for local complexity prompts, **Deep review** for an extra verification instruction, or **Custom** for individual controls. Modes never grant AI calls or permission to share history. Standard turns off advisors. Existing custom choices are retained. Open **More settings** from a conversation for advanced options.
 
-1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.4.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.4.2.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt**, expand **Suggestion options**, and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
@@ -46,7 +56,7 @@ In a local chat, use **Quick controls** to star shortcuts, drag them or move the
 
 Open **Toolbox** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. Guidance does not route models or enable new tools. AI suggestions and automatic consultations each require separate consent after the chat exists.
 
-**Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Risk guidance itself does not dispatch a worker, change a route or enable tools.
+**Auto · Risk guidance** is on in Smart mode, independently of review depth. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Risk guidance itself does not dispatch a worker, change a route or enable tools.
 
 Auto also recognizes refactoring, porting and state-machine work. For example, “refactor these two modules” can trigger a reminder, while “write a poem” does not. Explicit requests to work locally take priority. Keyword detection is not a permission boundary.
 
@@ -56,7 +66,7 @@ On a guided turn, Settings shows the latest observed `delegate_task` spawn, mode
 
 The plugin keeps status, model names, elapsed time, call identifiers and up to 16 receipts for the current guided turn in memory. It does not retain task text or summaries in this record. Changing either guidance switch clears the record. Hermes itself may retain tool messages and receipt IDs in normal session history.
 
-When you send with draft settings, the main model may see a random, single-use identifier. The plugin stores only its hash, creation time and selected switches in `handoff.sqlite3` in the profile's plugin data directory. The identifier expires after two minutes. The plugin deletes the record on use and clears expired records at the next handoff; unused records may remain on disk until then. A fresh chat starts with all switches off. The handoff cannot enable AI predictions or recent dialogue sharing.
+When you customize a draft, the main model may see a random, single-use identifier. The plugin stores only its hash, creation time and selected preferences in `handoff.sqlite3` in the profile's plugin data directory. The identifier expires after two minutes. The plugin deletes the record on use and clears expired records at the next handoff; unused records may remain on disk until then. Untouched drafts need no identifier. The handoff cannot enable AI predictions or recent dialogue sharing.
 
 ## Toolbox 3.0 controls
 
