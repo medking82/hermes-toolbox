@@ -10,7 +10,7 @@ Manual advisor reuse is off by default. When enabled, the last complete result i
 
 One community plugin for **Hermes Desktop 1.0.4 or later**. Only the local default profile is supported.
 
-New Desktop chats start with **Smart guidance, Auto depth and local next-prompt suggestions**. No setup is required. The first turn saves these preferences unless you already chose your own. Existing chats are not reset. Smart guidance can suggest splitting complex tasks; it does not authorize delegation. Advisor calls, direct delegation, AI predictions and history sharing remain opt-in. Open the sliders button **Toolbox** before sending or use **Quick controls** later to adjust depth.
+New Desktop chats start with **Smart guidance, Auto depth and local next-prompt suggestions**. No setup is required. The first turn saves these preferences unless you already chose your own. Existing chats are not reset. Smart guidance can suggest splitting complex tasks; it does not authorize delegation. Advisor calls, direct delegation, AI predictions and history sharing remain opt-in. Click the toolbox icon beside the microphone before sending or use **Quick controls** later to adjust depth.
 
 ## Review depth
 

@@ -552,13 +552,15 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     }
     const row=(name,desc)=>h(ToggleRow,{wide:true,label:t(name),description:desc?t(desc):undefined,
       checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
-    const icon=(d,size)=>h('svg',{'aria-hidden':true,width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:2,strokeLinecap:'round',strokeLinejoin:'round',style:{width:size,height:size,flexShrink:0}},h('path',{d}))
     return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{
       size:'sm',variant:'ghost',type:'button','data-toolbox-trigger':'','aria-label':t('team'),title:t('team'),
-      style:{display:'inline-flex',alignItems:'center',gap:5,paddingInline:8,borderRadius:9,
-        background:opened?'var(--ui-bg-secondary)':undefined,border:'1px solid var(--ui-stroke-secondary)'}},
-      icon('M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',16),t('team'),
-      (council||dispatch)&&enabledDot('team',activity.council||activity.dispatch),icon(opened?'M5 9l7 7 7-7':'M5 15l7-7 7 7',12))),
+      style:{position:'relative',width:32,height:32,flexShrink:0,padding:0,borderRadius:8,
+        background:opened?'var(--ui-bg-secondary)':undefined}},
+      h('svg',{'aria-hidden':true,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.8,
+        strokeLinecap:'round',strokeLinejoin:'round',style:{width:18,height:18}},
+        h('rect',{x:2,y:7,width:20,height:14,rx:2.5}),
+        h('path',{d:'M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M2 13h5m3 0h4m3 0h5M8.5 11.5v3m7-3v3'})),
+      (council||dispatch)&&h('span',{style:{position:'absolute',top:1,right:1,lineHeight:0}},enabledDot('team',activity.council||activity.dispatch)))),
       h('style',null,pulseCss),
       h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(420px,90vw)',padding:'0 12px 12px',maxHeight:'min(76vh,650px)',overflowY:'auto'}},
         !sid&&h(Depth,{cfg,t,change,saving:box.saving}),

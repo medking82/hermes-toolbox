@@ -91,7 +91,10 @@ plugins:
       await team.press('Enter')
       const trigger=page.locator('[data-toolbox-trigger]:visible').first()
       await expect(trigger).toHaveAttribute('aria-expanded','true')
-      await expect(trigger.locator('svg[aria-hidden="true"]')).toHaveCount(2)
+      await expect(trigger).toHaveText('')
+      await expect(trigger.locator('svg[aria-hidden="true"]')).toHaveCount(1)
+      await expect(trigger).toHaveCSS('width','32px')
+      await expect(trigger).toHaveCSS('height','32px')
       const popup=page.locator('[data-toolbox-controls]')
       const neoSwitch=popup.getByRole('switch',{name:/Neo|下一句建议/})
       await expect(neoSwitch).toBeChecked();await neoSwitch.click();await expect(neoSwitch).not.toBeChecked()
@@ -361,6 +364,12 @@ plugins:
       await expect(toggle('提示 AI 分工处理')).not.toBeChecked()
       for (const locale of ['en','zh-hant','ja','ko','zh']) {
         await page.getByRole('combobox',{name:'Language'}).selectOption(locale)
+        const icon=page.locator('[data-toolbox-trigger]').first()
+        const label={en:'Toolbox',zh:'工具箱','zh-hant':'工具箱',ja:'ツールボックス',ko:'도구 상자'}[locale]
+        await expect(icon).toHaveAttribute('aria-label',label)
+        await expect(icon).toHaveAttribute('title',label)
+        await expect(icon).toHaveText('')
+        await expect(icon).toHaveCSS('width','32px')
         await expect(page.getByRole('switch',{name:/Neo|下一句建议/})).toBeChecked()
       }
       await page.getByRole('combobox',{name:'Language'}).selectOption('en')
