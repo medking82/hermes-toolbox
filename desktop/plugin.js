@@ -4,13 +4,39 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.1.0'}
+const release={version:'3.2.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  languageLabel:['Language','语言','語言','言語','언어'],
+  modeLabel:["Work mode", "工作方式", "工作方式", "作業モード", "작업 방식"],
+  normal:["Standard", "普通模式", "普通模式", "標準", "일반"],
+  smart:["Smart · recommended", "智能协作（推荐）", "智慧協作（推薦）", "スマート（推奨）", "스마트 (추천)"],
+  deep:["Deep review", "深度协作", "深度協作", "詳細レビュー", "심층 검토"],
+  custom:["Custom", "自定义", "自訂", "カスタム", "사용자 지정"],
+  normalHelp:["No Toolbox team prompts. Selecting this turns off advisors.", "由主模型处理。选此模式会关闭顾问和分工提示。", "由主模型處理。選此模式會關閉顧問和分工提示。", "顧問と分担の提案をオフにします。", "자문과 분담 안내를 끕니다."],
+  smartHelp:["Suggest splitting complex tasks. Extra calls need permission.", "遇到复杂任务才提示分工。额外调用需另行授权。", "遇到複雜任務才提示分工。額外呼叫需另行授權。", "複雑な作業で分担を提案。追加呼び出しには許可が必要です。", "복잡한 작업만 분담을 제안합니다. 추가 호출은 허가가 필요합니다."],
+  deepHelp:["Suggest splitting work and checking alternatives. Extra calls need permission.", "提示分工，并要求主模型复核重要决定。额外调用需另行授权。", "提示分工，並要求主模型複核重要決定。額外呼叫需另行授權。", "分担と重要な判断の再確認を提案。追加呼び出しは要許可。", "분담과 중요 결정 재검토를 안내합니다. 추가 호출은 허가가 필요합니다."],
+  customHelp:["Choose your own rules under Collaboration.", "按自己的规则工作。可在多模型协作中调整。", "按自己的規則工作。可在多模型協作中調整。", "連携のルールを個別に設定します。", "협업 규칙을 직접 설정하세요."],
+  more:["More settings", "更多设置", "更多設定", "その他の設定", "추가 설정"],
+  common:["Everyday settings", "常用设置", "常用設定", "基本設定", "기본 설정"],
+  partners:["Model collaboration", "多模型协作", "多模型協作", "モデル連携", "모델 협업"],
+  memoryGroup:["Memory and compression", "记忆与压缩", "記憶與壓縮", "記憶と圧縮", "기억 및 압축"],
+  suggestGroup:["Suggestion options", "下一句建议设置", "下一句建議設定", "入力候補の設定", "제안 설정"],
+  usageGroup:["Usage and status", "用量与状态", "用量與狀態", "使用量と状態", "사용량 및 상태"],
+  advanced:["Advanced settings", "高级设置", "進階設定", "詳細設定", "고급 설정"],
+  noAuto:["Automatic consultation off", "自动咨询未授权，不会自动请顾问", "自動諮詢：未授權", "自動相談：未許可", "자동 자문: 미허용"],
+  hasAuto:["Automatic advice authorized · may cost extra", "已授权自动咨询，可能计费", "已授權自動諮詢，可能計費", "自動相談許可済み・課金の可能性あり", "자동 자문 허용 · 요금 발생 가능"],
+  localOnly:["Local suggestions", "本地建议", "本機建議", "ローカル候補", "로컬 제안"],
+  aiOn:["AI suggestions · may cost extra", "AI 建议可能计费", "AI 建議可能計費", "AI 候補は課金の可能性あり", "AI 제안 요금 발생 가능"],
+  noNeo:["Suggestions off", "建议已关闭", "建議已關閉", "候補オフ", "제안 꺼짐"],
+  needNeo:["Turn on next prompt above first.", "请先在常用设置中开启下一句建议。", "請先在常用設定中開啟下一句建議。", "先に入力候補を有効にしてください。", "먼저 기본 설정에서 제안을 켜세요."],
+  locked:["Account protection is on. See Advanced settings.", "同账号保护已开启，详见高级设置。", "同帳號保護已開啟，詳見進階設定。", "アカウント保護中。詳細設定を確認してください。", "계정 보호 중입니다. 고급 설정을 확인하세요."],
+  firstMore:["Send your first message to access more settings.", "发送第一条消息后可打开更多设置。", "傳送第一則訊息後可開啟更多設定。", "最初の送信後に詳細設定が開けます。", "첫 메시지 후 추가 설정을 열 수 있습니다."],
+  look:["Appearance · all chats", "界面外观 · 所有对话", "介面外觀 · 所有對話", "外観・全チャット", "모양 · 모든 대화"],
   runtime:['Session activity','会话运行状态','工作階段狀態','セッション状態','세션 상태'],
-  needPatch:['Requires the 3.1 integration patch','需要 3.1 集成补丁','需要 3.1 整合修補程式','3.1 統合パッチが必要です','3.1 통합 패치 필요'],
+  needPatch:['Requires the 3.1 integration patch','需要 3.1 或更新版本的集成补丁','需要 3.1 整合修補程式','3.1 統合パッチが必要です','3.1 통합 패치 필요'],
   effort:['Session reasoning','本会话推理','本次推理','推論設定','세션 추론'],
   remaining:['Remaining','剩余时间','剩餘時間','残り時間','남은 시간'],
   workersLive:['Active workers','运行中的委派','執行中的委派','実行中の委任','실행 중인 작업'],
@@ -22,7 +48,7 @@ const labels={
   unavailable:['Unavailable','暂不可用','暫不可用','利用不可','사용 불가'],
   readingWidth:['Chat width','对话宽度','對話寬度','チャット幅','대화 너비'],
   wrapDiff:['Wrap compact diffs','差异自动换行','差異自動換行','差分の折り返し','변경 내용 줄바꿈'],
-  manualCache:['Reuse identical manual requests','复用相同的手动咨询','重用相同的手動諮詢','同じ手動相談を再利用','동일한 수동 자문 재사용'],
+  manualCache:['Reuse identical manual requests','复用相同问题的答案','重用相同的手動諮詢','同じ手動相談を再利用','동일한 수동 자문 재사용'],
   manualHelp:['Keep the last complete answer in memory for five minutes in this chat.','只在内存中保留本对话上一次完整咨询结果，五分钟后失效。','只在記憶體保留此對話上一次完整諮詢結果，五分鐘後失效。','この会話の最後の完全な回答をメモリに5分間保持します。','이 대화의 마지막 전체 답변을 메모리에 5분간 보관합니다.'],
   strict:['Require verified same-account calls','仅允许已核实的同账号调用','僅允許已核實的同帳號呼叫','確認済み同一アカウントのみ','확인된 동일 계정만 허용'],
   strictInfo:['The SDK cannot attest the account. Turns off Toolbox AI and blocks worker starts, continuations and messages through this hook. Does not pin Hermes itself.','当前 SDK 无法证明账号一致。关闭工具箱 AI，阻止经本钩子新建、续跑子任务和追加消息，不锁定 Hermes 主请求。','目前 SDK 無法證明帳號一致。關閉工具箱 AI，阻止經此掛鉤建立、續跑子任務和追加訊息，不鎖定主請求。','確認不能のため AI と子タスク開始・再開・追加指示を無効化。主要求は固定されません。','확인이 불가능해 AI와 하위 작업 시작, 재개 및 추가 메시지를 차단합니다. 주 요청은 고정하지 않습니다.'],
@@ -51,7 +77,7 @@ const labels={
   edit:['File changed','文件已修改','檔案已修改','ファイル変更','파일 수정'],
   restricted:['Local only','仅本地','僅本機','ローカルのみ','로컬 전용'],
   simple:['Initial limit: 0','初始上限：0','初始上限：0','初期上限：0','초기 한도: 0'],
-  brief:['Local handoff notes','本地交接摘要','本機交接摘要','ローカル引き継ぎ','로컬 인수인계'],
+  brief:['Local handoff notes','生成本地交接摘要','本機交接摘要','ローカル引き継ぎ','로컬 인수인계'],
   briefInfo:['Keep filtered question and reply excerpts in memory for 5 minutes, up to four new turns. Review before copying. Not sent or used for model compression.','在内存保留开启后最多四轮问答摘录，每轮五分钟。复制前请核对，不自动发送或替换模型上下文。','在記憶體保留開啟後最多四輪問答摘錄，每輪五分鐘。複製前請核對，不自動傳送或取代模型上下文。','新しい最大4件の問答を各5分間メモリに保持。コピー前に確認してください。送信や履歴の置換はしません。','새 문답 최대 4개를 각각 5분간 메모리에 보관합니다. 복사 전 확인하세요. 전송하거나 기록을 대체하지 않습니다.'],
   showBrief:['View notes','查看摘要','查看摘要','表示','보기'],
   chars:['Characters','字符数','字元數','文字数','문자 수'],
@@ -77,7 +103,7 @@ const labels={
   unknown:['Not verified','未核实','未核實','未確認','미확인'],
   backend:['Backend','后端','後端','バックエンド','백엔드'],
   team:['Collaboration','协作','協作','共同作業','협업'],
-  first:['Applies on first send. AI suggestions stay off.','首条消息发送时生效。AI 预测保持关闭。','首則訊息送出時生效。AI 預測保持關閉。','初回送信時に適用。AI 提案はオフのままです。','첫 전송 시 적용됩니다. AI 제안은 꺼져 있습니다.'],
+  first:['Applies on first send.','首条消息发送时生效。','首則訊息送出時生效。AI 預測保持關閉。','初回送信時に適用。AI 提案はオフのままです。','첫 전송 시 적용됩니다. AI 제안은 꺼져 있습니다.'],
   manual:['Ask manually in Toolbox settings. Charges may apply.','在工具箱设置中手动咨询，可能计费。','在工具箱設定中手動諮詢，可能計費。','設定から手動で相談します。課金の可能性があります。','설정에서 직접 요청합니다. 비용이 발생할 수 있습니다.'],
   typing:['Input diagnostics','输入性能诊断','輸入效能診斷','入力診断','입력 진단'],
   test:['Local typing test','本地输入测试','本機輸入測試','ローカル入力テスト','로컬 입력 테스트'],
@@ -86,7 +112,7 @@ const labels={
   auto:['System','跟随系统','跟隨系統','システム','시스템'],
   session:['This conversation only','仅当前对话','僅目前對話','この会話のみ','현재 대화만'],
   connect:['Open a local chat first.','请先打开本机对话。','請先開啟本機對話。','ローカルの会話を開いてください。','로컬 대화를 먼저 여세요.'],
-  neo:['Neo · Next prompt','Neo · 下一句建议','Neo · 下一句建議','Neo · 次の質問','Neo · 다음 질문'],
+  neo:['Neo · Next prompt','下一句建议','Neo · 下一句建議','Neo · 次の質問','Neo · 다음 질문'],
   intro:['Local rules after the next reply. Click a suggestion to fill an empty draft. Nothing is sent.','下一次回复后使用本地规则。点击建议只填入空草稿，不会发送。','下一次回覆後使用本機規則。點擊建議只填入空草稿，不會送出。','次の返信からローカルで提案。クリックで空の下書きに挿入し、送信しません。','다음 답변부터 로컬 제안. 클릭하면 빈 초안에만 입력되며 전송되지 않습니다.'],
   ai:['AI suggestions','AI 预测','AI 預測','AI 提案','AI 제안'],
   recent:['Last four turns','最近四轮对话','最近四輪對話','直近4ターン','최근 4개 대화'],
@@ -97,10 +123,10 @@ const labels={
   consent:['Automatically sends a filtered reply excerpt to the Hermes auxiliary model. May incur charges. Never sends unsent drafts.','自动把过滤后的回复节选发给 Hermes 辅助模型，可能计费。不发送未提交的草稿。','自動將過濾後的回覆節錄傳給 Hermes 輔助模型，可能計費。不傳送未提交的草稿。','返信の抜粋を Hermes 補助モデルに自動送信します。課金の可能性あり。下書きは送りません。','필터링한 답변 일부를 Hermes 보조 모델에 자동 전송합니다. 비용이 발생할 수 있으며 초안은 전송하지 않습니다.'],
   budget:['Excerpt length','节选字符数','節錄字數','抜粋の文字数','발췌 길이'],
   reuse:['Reuse this turn’s AI suggestion for 5 min','本轮 AI 建议复用 5 分钟','本輪 AI 建議重用 5 分鐘','今回の AI 提案を5分間再利用','이번 AI 제안 5분간 재사용'],
-  advisor:['Independent advisor','独立顾问','獨立顧問','独立した助言','독립 자문'],
+  advisor:['Independent advisor','手动咨询其他 AI','獨立顧問','独立した助言','독립 자문'],
   advisorRoute:['Advisor model preset','顾问模型配置','顧問模型設定','アドバイザーのモデル設定','자문 모델 설정'],
   routeHelp:['Assign models in Hermes auxiliary settings. Switching presets turns off automatic advice.','在 Hermes 辅助模型设置中指定模型。切换配置会关闭自动咨询。','在 Hermes 輔助模型設定中指定模型。切換設定會關閉自動諮詢。','Hermes の補助モデル設定で指定します。切り替えると自動相談はオフになります。','Hermes 보조 모델 설정에서 지정하세요. 변경하면 자동 자문이 꺼집니다.'],
-  consult:['Conditional auto-consult','条件式自动咨询','條件式自動諮詢','条件付き自動相談','조건부 자동 자문'],
+  consult:['Conditional auto-consult','遇到风险自动咨询','條件式自動諮詢','条件付き自動相談','조건부 자동 자문'],
   consultInfo:['On risk matches, send a category only to the selected advisor before the reply. One check per turn. May cost money, even if another plugin blocks the turn.','命中风险时，在回复前仅发送任务类别给所选顾问，每轮最多一次。即使其他插件拦截该轮，也可能计费。','符合風險條件時，在回覆前僅傳送任務類別給所選顧問，每輪最多一次。即使其他外掛攔截也可能計費。','リスク検出時に分類のみを回答前に送信します。各ターン最大1回。他のプラグインが遮断しても課金される場合があります。','위험 감지 시 응답 전에 작업 분류만 전송합니다. 턴당 1회이며 다른 플러그인이 차단해도 비용이 발생할 수 있습니다.'],
   received:['Check suggested','已提供检查建议','已提供檢查建議','確認案を取得','확인 제안 수신'],
   pending:['Consulting…','咨询中…','諮詢中…','相談中…','자문 중…'],
@@ -118,14 +144,14 @@ const labels={
   ask:['Ask advisor','咨询顾问','諮詢顧問','相談する','자문 요청'],
   askPair:['Ask A and B separately','分别咨询 A 和 B','分別諮詢 A 和 B','A と B に個別に相談','A와 B에 각각 요청'],
   pairInfo:['Both presets receive these fields separately. Two charges may apply, even for the same model.','两个配置将分别收到以上内容。即使模型相同，也可能计费两次。','兩個設定將分別收到以上內容。即使模型相同，也可能計費兩次。','両方に同じ入力を個別に送ります。同じモデルでも2回分の料金が発生する場合があります。','같은 입력을 두 설정에 따로 보냅니다. 모델이 같아도 두 번 과금될 수 있습니다.'],
-  delegate:['Delegation guidance','委派指引','委派指引','委任ガイド','위임 지침'],
-  autoRisk:['Auto · Risk guidance','Auto · 风险提示','Auto · 風險提示','自動 · リスク案内','자동 · 위험 안내'],
+  delegate:['Delegation guidance','提示 AI 分工处理','提示 AI 分工处理','委任ガイド','위임 지침'],
+  autoRisk:['Auto · Risk guidance','识别复杂任务并提示分工','Auto · 風險提示','自動 · リスク案内','자동 · 위험 안내'],
   autoDesc:['Local keyword check, including short continuations. Guidance only; no automatic model call or tool dispatch.','本地关键词检查，包括简短续语。只提供指引，不自动调用模型或委派工具。','本機關鍵詞檢查，包括簡短續語。只提供指引，不自動呼叫模型或委派工具。','短い続きも含めローカルで検査。案内のみでモデルやツールを自動実行しません。','짧은 후속 메시지도 로컬 검사합니다. 안내만 하며 모델이나 도구를 자동 호출하지 않습니다.'],
   unobserved:['Delegation not observed','委派未观察到','未觀察到委派','委任は未観測','위임 관측 안 됨'],
   returned:['Delegation tool returned; outcome not verified','委派工具已返回；效果未核实','委派工具已返回；效果未核實','委任ツールが返却、結果は未確認','위임 도구 반환; 결과 미검증'],
   toolError:['Delegation tool blocked or errored','委派工具被阻止或出错','委派工具遭阻止或出錯','委任ツールがブロックまたはエラー','위임 도구 차단 또는 오류'],
   riskGuidance:['Risk guidance added to last turn','上一轮已加入风险指引','上一輪已加入風險指引','前のターンにリスク案内を追加','이전 턴에 위험 안내 추가'],
-  manualGuidance:['Delegation guidance added to last turn','上一轮已加入委派指引','上一輪已加入委派指引','前のターンに委任案内を追加','이전 턴에 위임 안내 추가'],
+  manualGuidance:['Delegation guidance added to last turn','上一轮已加入提示 AI 分工处理','上一輪已加入提示 AI 分工处理','前のターンに委任案内を追加','이전 턴에 위임 안내 추가'],
   noGuidance:['No guidance added to last turn','上一轮未加入指引','上一輪未加入指引','前のターンに案内なし','이전 턴에 안내 없음'],
   guide:['Guide native delegation on independent tasks. Does not enable tools or override models.','提示主模型按任务独立性使用原生委派，不启用额外工具或覆盖模型。','提示主模型依任務獨立性使用原生委派，不啟用額外工具或覆寫模型。','独立した作業の標準委任を案内。ツールやモデルを変更しません。','독립 작업의 기본 위임을 안내합니다. 도구나 모델을 변경하지 않습니다.'],
   failure:['How can I reproduce the failure?','怎样复现这个问题？','怎樣重現這個問題？','どうすれば再現できますか？','어떻게 재현할 수 있나요?'],
@@ -248,9 +274,26 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       return {...input,userText:original,text:input.text+'\n\n[toolbox:'+ticket+']'}
     }catch{host.notify({kind:'error',message:d.error});return null}
   }
+  function Modes({cfg,t,change,saving}){
+    const model=useValue(host.state.model)
+    const mode=cfg?.mode||'normal'
+    return h('div',{style:stack},
+      h('label',{style:{...stack,gap:5}},t('modeLabel'),
+        h('select',{'data-toolbox-mode':'',style:{...menu,width:'100%'},value:mode,disabled:saving,onChange:e=>change('mode',e.target.value)},
+          ['normal','smart','deep','custom'].map(v=>h('option',{key:v,value:v,style:menu,disabled:cfg?.strict&&v!=='custom'},t(v))))),
+      h('small',{style:muted},t(cfg?.strict?'locked':mode+'Help')),
+      h('small',{'data-toolbox-status':'',role:'status',style:{...muted,overflowWrap:'anywhere'}},
+        [model,t(cfg?.consult?'hasAuto':'noAuto')].filter(Boolean).join(' · ')))
+  }
+  function Group({name,t,children}){
+    return h('details',{'data-toolbox-group':name,style:{borderTop:'1px solid var(--ui-stroke-secondary)',paddingTop:6,minWidth:0}},
+      h('summary',{style:{cursor:'pointer',fontWeight:600,padding:'8px 0'}},t(name)),
+      h('div',{style:{...stack,padding:'6px 0 12px'}},children))
+  }
   function Team(){
     const [box,t]=useBox(),sid=useValue(host.state.focusedSessionId)
     useValue(host.state.focusedStoredSessionId);useValue(host.state.model);useValue(host.state.cwd)
+    const [opened,setOpened]=useState(false)
     const key=scope()
     useEffect(()=>{
       if(!key)return
@@ -263,14 +306,18 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     function change(name,value){
       if(sid)return save(name,value)
       if(!draft||draft.key!==key||scope()!==key)return
-      draft.values={...draft.values,[name]:value};draft.error=t('error');update({})
+      const settings=name==='mode'&&value!=='custom'?{auto:value!=='normal',delegate:value==='deep',advisor:false}:{}
+      draft.values={...draft.values,...settings,[name]:value};draft.error=t('error');update({})
     }
     const row=(name,desc)=>h(ToggleRow,{wide:true,label:t(name),description:desc?t(desc):undefined,
       checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
-    return h(Popover,{modal:true},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'))),
+    return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'))),
       h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(365px,85vw)',padding:14,maxHeight:'70vh',overflowY:'auto'}},
-        !sid&&h('small',{style:muted},t('first')),row('neo'),row('advisor','manual'),
-        h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:!!cfg?.auto,disabled:!!box.saving,onChange:v=>change('auto',v)}),row('delegate','guide')))
+        h(Modes,{cfg,t,change,saving:box.saving}),row('neo'),
+        cfg?.neo&&h('small',{style:muted},t(cfg.ai?'aiOn':'localOnly')),
+        !sid&&cfg?.mode==='custom'&&h('div',{style:stack},row('advisor','manual'),row('delegate','guide')),
+        !sid?h('small',{style:muted},t('first')+' '+t('firstMore')):
+          h(Button,{size:'sm',variant:'ghost',type:'button',onClick:()=>{setOpened(false);host.navigate(sdk.pluginSettingsHref(id,'settings'))}},t('more'))))
   }
   function Advisor({sid,t}){
     const [q,setQ]=useState(''),[facts,setFacts]=useState(''),[answer,setAnswer]=useState(''),[working,setWorking]=useState(false)
@@ -460,32 +507,20 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       return ()=>{active=false}
     },[sid,busy,cfg?.auto,cfg?.delegate,cfg?.consult,cfg?.advisorRoute,cfg?.workerLimit,cfg?.adaptive,cfg?.strict,cfg?.moa,cfg?.incident,cfg?.checkCache])
     const toggle=(key,desc)=>h(ToggleRow,{wide:true,label:t(key),description:desc?t(desc):undefined,checked:cfg[key],disabled:saving,onChange:v=>save(key,v)})
-    return h('div',{style:stack},h('label',null,'Language · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
-      h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
-      h(Reading),h(Doctor,{t,sid,cfg,saving}),
+    return h('div',{style:{...stack,gap:12}},h(Reading),
+      h('div',{'data-toolbox-home':'',style:stack},h('strong',null,t('common')),
+        !cfg?h('button',{onClick:refresh,style:control},error?t('error'):t('connect')):
+          h('div',{style:stack},h('small',{style:muted},t('session')),
+            h(Modes,{cfg,t,change:save,saving}),toggle('neo'),
+            cfg.neo&&h('small',{style:muted},t(cfg.ai?'aiOn':'localOnly'))),
+        h('small',{style:muted},t('look')),
       h('label',null,t('readingWidth'),' ',h('select',{'aria-label':t('readingWidth'),style:menu,value:width,onChange:e=>{
         width=e.target.value;ctx.storage.set('readingWidth',width);update({})
       }},h('option',{style:menu,value:'default'},t('auto')),widths.map(v=>h('option',{key:v,style:menu,value:v},v+' px')))),
-      h(ToggleRow,{wide:true,label:t('wrapDiff'),checked:wrap,onChange:v=>{wrap=v;ctx.storage.set('wrapDiff',v);update({})}}),
-      !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
-        h('small',{style:muted},t('session')),h(Quota,{sid,t,key:sid}),
-        h(Runtime,{sid,t,busy,key:'runtime-'+sid}),
-        typeof cfg.strict==='boolean'&&toggle('strict','strictInfo'),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
-          typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
-          !cfg.strict&&toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
-            h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
-          h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
-          h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · ')),
-          h('details',{key:sid,style:control},h('summary',{style:{cursor:'pointer'}},t('usage')),
-            h('div',{style:{...stack,...muted,paddingTop:8}},
-              h('div',null,`${t('inserted')} ${stats.inserted} · ${t('ignored')} ${stats.ignored} · ${t('pausedCount')} ${stats.paused}`),
-              h('div',null,t('usageNote')),
-              h('button',{style:control,disabled:saving||!(stats.inserted||stats.ignored),onClick:()=>{
-                if(!current(sid))return
-                reset(sid);update(notice?.status==='muted'?{notice:null}:{})
-              }},t('resetFeedback'))))),
-        typeof cfg.brief==='boolean' && toggle('brief','briefInfo'),
-        cfg.brief && h(Brief,{sid,t,key:sid}),
+      h(ToggleRow,{wide:true,label:t('wrapDiff'),checked:wrap,onChange:v=>{wrap=v;ctx.storage.set('wrapDiff',v);update({})}})),
+      cfg&&h(Group,{name:'partners',t,key:'partners-'+sid},
+        h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
+        toggle('delegate','guide'),
         !cfg.strict&&toggle('advisor'),cfg.advisor && h('div',{style:stack},
           cfg.advisorRoute && h('label',{style:stack},t('advisorRoute'),
             h('select',{style:menu,disabled:saving,value:cfg.advisorRoute,onChange:e=>save('advisorRoute',e.target.value)},
@@ -509,12 +544,36 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
           typeof cfg.scopes==='boolean' && toggle('scopes','scopeHelp'),
           cfg.adaptive&&collab?.sid===sid&&collab.trigger&&h('small',null,t(collab.trigger==='risk'?'riskGuidance':collab.trigger)),
           (cfg.adaptive||cfg.workerLimit>=0)&&collab?.sid===sid&&collab.workers&&h('small',null,t('reserved'),' ',collab.workers.join(' / '))),
-        h(ToggleRow,{wide:true,label:t('autoRisk'),description:t('autoDesc'),checked:cfg.auto,disabled:saving,onChange:v=>save('auto',v)}),
-        toggle('delegate','guide'),collab && collab.sid===sid && h('div',{style:stack},
+        collab && collab.sid===sid && h('div',{style:stack},
           collab.stages?.length>0&&h('small',null,t('stageLog'),' · ',collab.stages.map(k=>t(k==='review'?'reviewRole':k)).join(' → ')),
           h('small',{style:muted},t(collab.guidance==='risk'?'riskGuidance':collab.guidance==='manual'?'manualGuidance':collab.guidance==='none'?'noGuidance':'unknown')),
           h('small',{role:'status',style:muted},[t(collab.delegation==='error'?'toolError':collab.delegation),
-            collab.models?.join(', '),collab.ms!=null?collab.ms+' ms':null].filter(Boolean).join(' · '))),
+            collab.models?.join(', '),collab.ms!=null?collab.ms+' ms':null].filter(Boolean).join(' · ')))),
+      cfg&&h(Group,{name:'memoryGroup',t,key:'memory-'+sid},
+        typeof cfg.brief==='boolean' && toggle('brief','briefInfo'),
+        cfg.brief && h(Brief,{sid,t,key:sid}),
+        h(Runtime,{sid,t,busy,key:'runtime-'+sid})),
+      cfg&&h(Group,{name:'suggestGroup',t,key:'neo-'+sid},
+        !cfg.neo?t('needNeo'):h('div',{style:stack},h('small',{style:muted},t('intro')),
+          typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
+          !cfg.strict&&toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
+            h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
+          h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
+          h('small',{role:'status',style:muted},['Neo',notice?.status==='ai'?'AI':t(notice?.status==='unavailable'?'error':notice?.status||'waiting'),notice?.model,notice?.cached?t('cached'):null,notice?.ms!=null?notice.ms+' ms':null].filter(Boolean).join(' · ')),
+          h('details',{key:sid,style:control},h('summary',{style:{cursor:'pointer'}},t('usage')),
+            h('div',{style:{...stack,...muted,paddingTop:8}},
+              h('div',null,`${t('inserted')} ${stats.inserted} · ${t('ignored')} ${stats.ignored} · ${t('pausedCount')} ${stats.paused}`),
+              h('div',null,t('usageNote')),
+              h('button',{style:control,disabled:saving||!(stats.inserted||stats.ignored),onClick:()=>{
+                if(!current(sid))return
+                reset(sid);update(notice?.status==='muted'?{notice:null}:{})
+              }},t('resetFeedback')))))),
+      cfg&&h(Group,{name:'usageGroup',t,key:'usage-'+sid},h(Quota,{sid,t,key:sid})),
+      h(Group,{name:'advanced',t,key:'advanced-'+sid},
+        h(Doctor,{t,sid,cfg,saving}),
+        cfg&&typeof cfg.strict==='boolean'&&toggle('strict','strictInfo'),
+        h('label',null,t('languageLabel')+' · ',h('select',{'aria-label':'Language',style:menu,value:language,onChange:e=>{language=e.target.value;ctx.storage.set('language',language);update({})}},
+      h('option',{style:menu,value:'auto'},t('auto')),locales.map((v,j)=>h('option',{style:menu,key:v,value:v},names[j])))),
         h(ToggleRow,{wide:true,label:t('typing'),description:t('scope'),checked:diagnose,onChange:setDiagnose}),
         diagnose && h(Typing,{t,key:sid})))
   }

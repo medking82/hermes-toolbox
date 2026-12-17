@@ -328,6 +328,23 @@ class Contract(unittest.TestCase):
                            ('测试失败，原因尚未确认。','failure'),('PR is awaiting review.','prStatus')]:
             self.assertEqual(tb.next_intent(reply),kind,reply)
 
+    def test_modes_preserve_limits_and_never_grant_consent(self):
+        self.set('workerLimit',0)
+        self.set('neo',True)
+        for mode in ('smart','deep','custom','normal'):
+            result=self.call(name='mode',value=mode)
+            self.assertEqual(result.get('mode'),mode)
+            self.assertTrue(result['neo'])
+            self.assertEqual(result['workerLimit'],0)
+            self.assertFalse(any(result[k] for k in ('consult','moa','recent','ai','advisor')))
+        self.assertEqual(self.call(name='mode',value='bad'),tb.DENIED)
+        self.set('advisor',True);self.set('consult',True)
+        self.assertFalse(self.call(name='mode',value='normal')['consult'])
+        self.assertFalse(self.call(name='mode',value='deep')['consult'])
+        self.set('strict',True)
+        self.assertEqual(self.call(name='mode',value='smart'),tb.DENIED)
+        self.assertFalse(self.call(sid='b')['auto'])
+
     def test_neo_review_restricted_history(self):
         self.set('neo',True); self.set('ai',True); self.set('recent',True)
         for i,text in enumerate(('never share deployment info', "Don't share this", 'No external calls', '仅限内部分析生产部署')):

@@ -15,8 +15,8 @@ import time
 import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
-                consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False)
-VERSION = '3.1.0'
+                consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False, mode='normal')
+VERSION = '3.2.0'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -284,6 +284,10 @@ class Toolbox:
             values['manualCache']=False
         if not values['consult']:
             values.update(moa=False,checkCache=False,incident=False)
+        if 'mode' not in saved and any(values[k] for k in ('auto','delegate','advisor','adaptive','scopes')):
+            values['mode']='custom'
+        if values['strict'] or values['mode'] not in ('normal','smart','deep','custom'):
+            values['mode']='custom'
         return key, values
 
     def settings(self, params, *, session_id=None, **_):
@@ -322,6 +326,16 @@ class Toolbox:
                     return DENIED
                 if name in ('incident','checkCache','moa') and value and not cfg['consult']:
                     return DENIED
+                if name=='mode':
+                    if value not in ('normal','smart','deep','custom') or (cfg['strict'] and value!='custom'):
+                        return DENIED
+                    if value!='custom':
+                        cfg.update(auto=value!='normal',delegate=value=='deep')
+                    if value=='normal':
+                        cfg.update(advisor=False,consult=False)
+                    self.collab.pop(sid,None)
+                elif name in ('auto','delegate','strict') or (name=='advisor' and value and cfg['mode']=='normal'):
+                    cfg['mode']='custom'
                 cfg[name] = value
                 if name=='strict':
                     cfg.update(ai=False,recent=False,advisor=False,consult=False)
@@ -334,7 +348,7 @@ class Toolbox:
                     self.ctx.state.set('neo_consent_'+key,secrets.token_hex(12))
                 if not cfg['advisor']:
                     cfg['manualCache']=False
-                if name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles','manualCache'):
+                if (name=='mode' and value=='normal') or name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles','manualCache'):
                     self.drop_manual(sid)
                     self.checks.pop(sid,None)
                     self.ctx.state.set('consent_'+key,secrets.token_hex(12))
@@ -374,11 +388,22 @@ class Toolbox:
             db.execute('DELETE FROM drafts WHERE created <= ? OR created > ?', (now-120,now))
             yield db
 
+    @staticmethod
+    def valid_draft(values):
+        if not isinstance(values,dict) or not values:
+            return False
+        if any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items() if k!='mode'):
+            return False
+        if 'mode' not in values or values['mode']=='custom':
+            return True
+        mode=values['mode']
+        return (mode in ('normal','smart','deep') and not values.get('advisor') and
+                values.get('auto',False)==(mode!='normal') and values.get('delegate',False)==(mode=='deep'))
+
     def draft(self, params, **_):
         # Never accept prompt text, provider settings or automatic AI consent.
         values = params.get('settings')
-        if (set(params) != {'settings'} or not isinstance(values, dict) or not values or
-                any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items())):
+        if set(params)!={'settings'} or not self.valid_draft(values):
             return DENIED
         with self.handoff() as db:
             if db.execute('SELECT count(*) FROM drafts').fetchone()[0] >= 64:
@@ -403,11 +428,12 @@ class Toolbox:
             db.execute('DELETE FROM drafts WHERE digest=?',(digest,))
             if first is True and item:
                 values = json.loads(item[0])
-                if not isinstance(values,dict) or any(k not in ('neo','advisor','delegate','auto') or type(v) is not bool for k,v in values.items()):
+                if not self.valid_draft(values):
                     return
                 key,cfg = self.read(sid)
                 if not self.ctx.state.get(key,{}):
-                    self.ctx.state.set(key,{**cfg,**values})
+                    mode='deep' if values.get('auto') and values.get('delegate') else 'smart' if values.get('auto') else 'custom' if values.get('delegate') or values.get('advisor') else 'normal'
+                    self.ctx.state.set(key,{**cfg,'mode':mode,**values})
 
     @staticmethod
     def protects_workers(cfg):
@@ -502,6 +528,8 @@ class Toolbox:
                      '[toolbox-after:ID]) with [writes:src/a,src/b] listing disjoint relative paths or '
                      '[writes:-] for read-only work. Serialize uncertain or overlapping writes.\n')
         if guide:
+            if cfg['mode']=='deep':
+                advice+='For consequential decisions, check a competing explanation and independently verify the result before reporting. Do not assume permission to delegate.\n'
             return advice + ('Only when the user permits delegation and delegate_task is available, use it for '
                     'independent work with disjoint ownership. Keep simple work local. Respect the '
                     'selected model and user limits. Assign explicit deliverables and boundaries; '

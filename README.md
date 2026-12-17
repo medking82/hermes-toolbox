@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.1.0
+# Hermes Toolbox · 3.2.0
 
 Desktop-wide reading preferences default to the host layout. Optional 640, 768 and 960 px presets set the conversation and composer width variables. Compact diff wrapping targets chat diff rows only, depends on Desktop markup, and leaves virtualized file previews alone. Reset both controls or unload the plugin to restore host styling.
 
@@ -16,9 +16,11 @@ Open Session activity in Toolbox for the current local default-profile chat. The
 
 ## Get started
 
-1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.1.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+Choose **Standard** for solo work, **Smart** for local complexity prompts, **Deep review** for an extra verification instruction, or **Custom** for individual controls. Modes never grant AI calls or permission to share history. Standard turns off advisors. Existing custom choices are retained. Open **More settings** from a conversation for advanced options.
+
+1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.2.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
-3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt** and choose **Preview a local suggestion**. Return to the chat with an empty draft.
+3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt**, expand **Suggestion options**, and choose **Preview a local suggestion**. Return to the chat with an empty draft.
 
 ## Set up the first turn
 
