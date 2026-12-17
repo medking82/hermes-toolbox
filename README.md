@@ -1,4 +1,4 @@
-# Hermes Toolbox · 3.3.0
+# Hermes Toolbox · 3.4.0
 
 Desktop-wide reading preferences default to the host layout. Optional 640, 768 and 960 px presets set the conversation and composer width variables. Compact diff wrapping targets chat diff rows only, depends on Desktop markup, and leaves virtualized file previews alone. Reset both controls or unload the plugin to restore host styling.
 
@@ -26,15 +26,25 @@ Expand **Session activity** to see active workers across up to 32 in-memory comp
 
 Choose **Standard** for solo work, **Smart** for local complexity prompts, **Deep review** for an extra verification instruction, or **Custom** for individual controls. Modes never grant AI calls or permission to share history. Standard turns off advisors. Existing custom choices are retained. Open **More settings** from a conversation for advanced options.
 
-1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.3.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
+1. Check the version shown in Marketplace or use the release ZIP `hermes-toolbox-3.4.0.zip`. For a fresh manual install, unpack the `hermes-toolbox` folder into `~/.hermes/plugins/` with `plugin.yaml` directly inside the folder. Do not overwrite a managed installation or run a legacy predictor alongside it.
 2. Run `hermes plugins enable hermes-toolbox` and enable the Desktop component in **Manage plugins**. No separate Neo installation is needed.
 3. Open a local conversation, then **Settings → Plugins → Hermes Toolbox**. Turn on **Neo · Next prompt**, expand **Suggestion options**, and choose **Preview a local suggestion**. Return to the chat with an empty draft.
+
+## Toolbox beside the composer
+
+**Model collaboration · integrated hosts only.** Direct OpenAI Codex and Anthropic OAuth sessions can opt into two independent controls after the first send. Both default off. Smart MoA asks one tool-free advisor about the current message on a risk match; Always does so on each eligible turn. Restricted, sensitive and continuation messages are skipped. The main model retains execution. Smart delegation prompts for complex work; Always prompts every eligible turn. Neither grants permission, guarantees a spawn or changes the main model. Auto slots leave the host ceiling in place. Numeric slots cap total starts per turn, not simultaneous threads.
+
+Smart routing chooses the latest eligible family in the current account catalog. Codex research and implementation use Terra, analysis uses Sol. Anthropic research uses Haiku, implementation and analysis use Sonnet. Review follows the main model. Advisors move up one tier; Astra asks Astra separately, and Mythos and Fable prefer each other. Follow main pins the exact main ID. Custom accepts `smart`, `main` or a supported exact ID per role. Changing a mapping turns both controls off. Native tasks need one `[role:research]`, `[role:implement]`, `[role:analyze]` or `[role:review]` in context. Conflicting global routes, unknown accounts, missing roles, images and continuation of direct workers are refused. No paid fallback is configured. The current route is checked before dispatch; this does not attest final billing or guarantee that the next main response uses that route. Legacy preset consultations use a separate path.
+
+In a local chat, use **Quick controls** to star shortcuts, drag them or move them with arrows, and choose whether to expand the list. Save, update or duplicate a named preset under **My presets**. The layout is local to this Desktop. Presets carry local guidance and Neo display options, never consent, worker limits or account settings.
+
+**Model collaboration** uses the same per-chat switches as Settings. The two advisor slots use the two existing Hermes auxiliary presets; swapping them turns automatic consultation off. **Session activity** shows compression receipts and workers when supported by the integrated host. The standard plugin cannot supply those host fields.
 
 ## Set up the first turn
 
 ![Desktop screenshot: Collaboration controls before the first message](docs/first.png)
 
-Open **Collaboration** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. Guidance does not route models or enable new tools. AI suggestions and automatic consultations each require separate consent after the chat exists.
+Open **Toolbox** beside the composer before sending a message. Select local Neo suggestions, the manual advisor form or delegation guidance. Guidance does not route models or enable new tools. AI suggestions and automatic consultations each require separate consent after the chat exists.
 
 **Auto · Risk guidance** is a separate, off-by-default switch. It checks the current user message locally for a small set of risk keywords. For a recognized short continuation such as “continue”, it checks the most recent non-continuation user message in the last 20 history rows, up to 4,000 characters. This is a heuristic, not a risk assessment: it can miss risks and trigger on harmless text. On a match it adds guidance to divide work with explicit boundaries, review consequential assumptions and verify against the original request. The main model decides whether to use tools, subject to existing permissions; any actual delegation can consume model resources. Risk guidance itself does not dispatch a worker, change a route or enable tools.
 
@@ -92,13 +102,13 @@ Stock Hermes 1.0.5 does not gain account-bound summaries or native inline sugges
 
 After a reply, local rules look for a failure, an unverified claim, a choice or a pending check. Click the suggestion to fill an empty draft. Edit it before sending or dismiss it with ×. Toolbox never sends the message for you.
 
-On Desktop 1.0.4 the suggestion sits above the focused docked composer. Typing hides it so native history completion can take over. Clearing the draft can bring the same suggestion back without another model request. It stays hidden while you scroll up or float the composer. Local rules look for unresolved testing, platform and review steps near the end of a reply. They can stay silent after a successful fix. This is an empty-draft suggestion, not inline completion as you type.
+The suggestion strip sits below the docked composer without changing the transcript clearance. With native ghost support the suggested text also appears inside the empty editor. Typing hides it so native history completion can take over. Clearing the draft can bring the same suggestion back without another model request. It stays hidden while you scroll up or float the composer. Local rules look for unresolved testing, platform and review steps near the end of a reply. They can stay silent after a successful fix. This is an empty-draft suggestion, not inline completion as you type.
 
 Open **Settings → Plugins → Hermes Toolbox → System check** to compare the Desktop plugin and backend versions, see the reported Hermes version and check for the input activity API. An explicit enable decision for the legacy Neo plugin triggers a warning. This is not an inventory of running plugins or a test of model access or compression.
 
 **Desktop screenshot:** The preview uses a fixed example, not a live AI response.
 
-![English preview above the composer: How can I reproduce the failure?](docs/strip.png)
+![English suggestion preview: How can I reproduce the failure?](docs/strip.png)
 
 ## Check a claim
 

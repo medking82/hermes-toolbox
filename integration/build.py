@@ -10,7 +10,8 @@ from install import digest, require
 
 BASES = {'e84079c39520fd83a678a41cbeaab2c01dc4c114', 'bfc3c81caa2837c53baa6930c3c9a458b1c0acc0'}
 ROOT = Path(__file__).resolve().parent
-HOST = '''agent/agent_init.py agent/client_lifecycle.py agent/conversation_loop.py
+HOST = '''agent/turn_context.py agent/toolbox_team.py agent/subagents/spawn.py hermes_cli/plugins_context.py
+agent/agent_init.py agent/client_lifecycle.py agent/conversation_loop.py
 agent/conversation_compression.py agent/conversation_compression_telemetry.py
 gateway/session_controls.py gateway/toolbox_status.py tui_gateway/contracts/canonical.py
 agent/native_compaction.py agent/prepared_compaction.py agent/turn_response_intake.py
@@ -42,6 +43,8 @@ def build(stock, host, output):
                 (expected / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(stock / name, expected / name)
         subprocess.run(['git', 'apply', str(ROOT / 'host.patch')], cwd=expected, check=True)
+        subprocess.run(['git', 'apply', str(ROOT / 'team.patch')], cwd=expected, check=True)
+        shutil.copyfile(ROOT / 'toolbox_team.py', expected / 'agent/toolbox_team.py')
         shutil.copyfile(ROOT / 'toolbox_status.py', expected / 'gateway/toolbox_status.py')
         (out / 'objects').mkdir()
 

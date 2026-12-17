@@ -136,6 +136,8 @@ def snapshot(agent, profile, sid=None):
                 phase='off', reuses=0, pass_ms=None, compression_ms=None,
                 committed=0, hits=0, summary_model=None, account='unknown', miss='unknown', source='none')
     data.update(_stats(profile, sid or getattr(agent, 'session_id', None)))
+    turn=getattr(agent,'_current_turn_id',None)
+    data['advising']=bool(turn and getattr(agent,'_toolbox_advising',None)==turn)
     compressor = getattr(agent, 'context_compressor', None)
     last = getattr(compressor, '_last_compression_telemetry', None)
     if isinstance(last, dict) and type(last.get('total_duration_ms')) is int:

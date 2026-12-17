@@ -4,11 +4,21 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.3.0'}
+const release={version:'3.4.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  council:['MoA · second opinion','MoA · 顾问咨询','MoA · 顧問諮詢','MoA · 助言','MoA · 자문'],
+  dispatch:['Delegation · workers','Delegation · 任务委派','Delegation · 任務委派','Delegation · 委任','Delegation · 위임'],
+  routing:['Model routing','模型调度','模型調度','モデル選択','모델 선택'],
+  directOff:['Off','关闭','關閉','オフ','끄기'],directSmart:['Smart','智能','智慧','自動','자동'],
+  directAlways:['Always','始终','始終','常時','항상'],directMain:['Follow main','跟随主模型','跟隨主模型','メインと同じ','기본 모델'],
+  directCustom:['Custom','自定义','自訂','カスタム','사용자 지정'],directMore:['Advanced & legacy presets','高级设置与旧版预设','進階設定與舊版預設','詳細設定','고급 설정'],
+  directStock:['Requires the integration bundle.','需要集成包，普通插件不支持同账号调度。','需要整合包，普通外掛不支援同帳號調度。','統合版が必要です。','통합 버전이 필요합니다.'],
+  directInfo:['This chat only. MoA shares the current message on risk or every eligible turn. Workers receive task briefs when authorized. Uses subscription quota. Changing models turns both off.','仅本会话，消耗订阅额度。MoA 在有风险时或每个合规回合发送本条消息；委派仅在获准时发送任务说明。更换调度或模型会关闭两项。','僅本對話，消耗訂閱額度。MoA 在有風險時或每個合規回合傳送本則訊息；委派僅在獲准時傳送任務說明。更換調度或模型會關閉兩項。','この会話のみ。MoA はリスク時または対象ターンごとに今回の発言を、委任は許可時に作業指示を送信します。契約枠を消費。変更で両方オフ。','이 대화만 적용됩니다. MoA는 위험 시 또는 매 허용 턴에 현재 메시지를, 위임은 승인 시 작업 설명을 전송합니다. 구독 한도를 사용하며 모델 변경 시 둘 다 꺼집니다.'],
+  pick_advisor:['Advisor','顾问','顧問','助言','자문'],pick_research:['Research','检索','檢索','調査','검색'],
+  pick_implement:['Implementation','执行','執行','実装','구현'],pick_analyze:['Analysis','分析','分析','分析','분석'],pick_review:['Review','复核','複核','検証','검토'],
   noHistory:["No completed compressions recorded yet", "暂无已完成的压缩记录", "暫無已完成的壓縮記錄", "圧縮の完了記録なし", "완료된 압축 기록 없음"],
   hitRate:["Prepared summary hit rate", "预压缩命中率", "預壓縮命中率", "事前要約の利用率", "사전 요약 적중률"],
   rateInfo:["Reuses / completed compressions in memory. Restart clears counts.", "复用次数 / 已完成的压缩次数。仅统计本次运行，重启后清零。", "重用次數 / 已完成的壓縮次數。僅統計本次執行，重啟後歸零。", "再利用数 / 完了した圧縮数。再起動でリセット。", "재사용 / 완료된 압축. 재시작 시 초기화됩니다."],
@@ -109,10 +119,10 @@ const labels={
   showBrief:['View notes','查看摘要','查看摘要','表示','보기'],
   chars:['Characters','字符数','字元數','文字数','문자 수'],
   ghost:['Ghost preview field','灰字预览框','灰字預覽框','ゴースト表示欄','회색 미리보기'],
-  ghostInfo:['Focus the Neo field above the composer. Tab inserts, Esc dismisses.','聚焦输入框上方的 Neo 预览框，Tab 填入，Esc 忽略。','聚焦輸入框上方的 Neo 預覽框，Tab 填入，Esc 忽略。','入力欄上の Neo を選択し、Tab で挿入、Esc で閉じます。','입력창 위 Neo를 선택하고 Tab으로 삽입하거나 Esc로 닫습니다.'],
+  presetUpdate:['Overwrite','覆盖保存','覆寫儲存','上書き','덮어쓰기'],
   roles:['Pair roles: A investigates, B reviews','双顾问分工：A 调查，B 复核','雙顧問分工：A 調查，B 複核','A が調査、B がレビュー','A 조사 · B 검토'],
   workerLimit:['Worker slots per turn','每轮委派名额','每輪委派名額','ターンごとの委任枠','턴당 위임 한도'],
-  unrestricted:['No plugin limit','插件不限制','外掛不限制','制限なし','제한 없음'],
+  unrestricted:['Auto · host limit','自动 · 沿用 Hermes 上限','自動 · 沿用 Hermes 上限','自動 · Hermes の上限','자동 · Hermes 한도'],
   reserved:['Reserved','已预留','已預留','予約済み','예약됨'],
   slotsHelp:['Counts delegate_task starts and continuations, including failed attempts. Zero blocks both.','按 delegate_task 新建和续跑的任务数计，失败也占名额。0 禁止两者。','按 delegate_task 新建與續跑的任務數計，失敗也佔名額。0 禁止兩者。','開始と再開を失敗分も含めて計上。0 で両方を禁止。','시작과 재개는 실패해도 차감됩니다. 0은 둘 다 차단합니다.'],
   platform:['Which checks are still missing on the other platform?','另一个平台还缺哪些验证？','另一個平台還缺哪些驗證？','別の環境で未確認の項目は？','다른 플랫폼에서 아직 확인하지 않은 항목은 무엇인가요?'],
@@ -129,7 +139,25 @@ const labels={
   legacy:['Legacy Neo enabled. Disable it in Manage plugins.','旧版 Neo 已启用，请在插件管理中关闭。','舊版 Neo 已啟用，請在外掛管理中關閉。','旧 Neo が有効です。プラグイン管理で無効にしてください。','이전 Neo가 켜져 있습니다. 플러그인 관리에서 꺼 주세요.'],
   unknown:['Not verified','未核实','未核實','未確認','미확인'],
   backend:['Backend','后端','後端','バックエンド','백엔드'],
-  team:['Collaboration','协作','協作','共同作業','협업'],
+  team:['Toolbox','工具箱','工具箱','ツールボックス','도구 상자'],
+  quick:["Quick controls", "快捷控制", "快捷控制", "クイック操作", "빠른 설정"],
+  layoutEdit:["Customize", "自定义首页", "自訂首頁", "表示を編集", "홈 편집"],
+  layoutDone:["Done", "完成", "完成", "完了", "완료"],
+  layoutReset:["Reset layout", "恢复默认布局", "恢復預設配置", "配置をリセット", "레이아웃 초기화"],
+  layoutHelp:["Star to pin. Drag or use arrows to reorder.", "点星标收藏，拖动或用箭头排序。", "點星號收藏，拖曳或用箭頭排序。", "星で固定。ドラッグか矢印で並べ替え。", "별표로 고정하고 끌거나 화살표로 정렬하세요."],
+  expandHome:["Expand shortcuts by default", "默认展开快捷项", "預設展開快捷項目", "ショートカットを展開", "기본으로 바로가기 펼치기"],
+  myModes:["My presets", "个人预设", "個人預設", "マイプリセット", "내 프리셋"],
+  presetHelp:["Saves local guidance, Neo display and layout only. Permissions, routes and limits stay with the chat.", "只保存本地协作提示、Neo 显示和布局。授权、顾问路线和并行上限不随预设复制。", "只儲存本機協作提示、Neo 顯示與配置。授權、顧問路線與並行上限不複製。", "ローカルのガイド、Neo 表示と配置のみ保存。権限・経路・上限は会話ごとです。", "로컬 안내, Neo 표시 및 배치만 저장합니다. 권한, 경로, 제한은 채팅별로 유지됩니다."],
+  presetName:["Preset name", "预设名称", "預設名稱", "プリセット名", "프리셋 이름"],
+  presetSave:["Save current", "保存当前设置", "儲存目前設定", "現在の設定を保存", "현재 설정 저장"],
+  presetApply:["Apply", "应用", "套用", "適用", "적용"],
+  presetCopy:["Duplicate", "复制", "複製", "複製", "복제"],
+  presetDelete:["Delete", "删除", "刪除", "削除", "삭제"],
+  secondaryRoute:["Second advisor", "第二顾问", "第二顧問", "第2の顧問", "두 번째 자문"],
+  pairHelp:["Two distinct presets. Changing order turns off automatic consultation.", "两个顾问使用不同配置。更换顺序会关闭自动咨询。", "兩位顧問使用不同設定。更換順序會關閉自動諮詢。", "別々の設定を使用。順序の変更で自動相談はオフになります。", "서로 다른 설정을 사용합니다. 순서 변경 시 자동 자문이 꺼집니다."],
+  moveUp:["Move up", "上移", "上移", "上へ", "위로"],
+  moveDown:["Move down", "下移", "下移", "下へ", "아래로"],
+  neoKeys:["Tab inserts, Esc dismisses. For the separate preview, focus it first.", "Tab 填入，Esc 忽略。使用独立预览框时先聚焦预览框。", "Tab 填入，Esc 忽略。使用獨立預覽框時先聚焦。", "Tab で挿入、Esc で閉じる。別のプレビューは先に選択します。", "Tab으로 삽입, Esc로 닫기. 별도 미리보기는 먼저 선택하세요."],
   first:['Applies on first send.','首条消息发送时生效。','首則訊息送出時生效。AI 預測保持關閉。','初回送信時に適用。AI 提案はオフのままです。','첫 전송 시 적용됩니다. AI 제안은 꺼져 있습니다.'],
   manual:['Ask manually in Toolbox settings. Charges may apply.','在工具箱设置中手动咨询，可能计费。','在工具箱設定中手動諮詢，可能計費。','設定から手動で相談します。課金の可能性があります。','설정에서 직접 요청합니다. 비용이 발생할 수 있습니다.'],
   typing:['Input diagnostics','输入性能诊断','輸入效能診斷','入力診断','입력 진단'],
@@ -224,7 +252,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       [data-slot="file-diff-panel"] > pre.shiki > code > .line.border-l-2.whitespace-pre {min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}`:''
     return size||rules?h('style',null,size+rules):null
   }
-  function update(patch){state={...state,...patch};for(const fn of listeners)fn(state)}
+  function update(patch){if(Object.hasOwn(patch,'proposal')&&patch.proposal!==state.proposal)patch.ready=null;state={...state,...patch};for(const fn of listeners)fn(state)}
   function useBox(){
     const [value,set]=useState(state)
     useEffect(()=>{listeners.add(set);set(state);return ()=>listeners.delete(set)},[])
@@ -274,8 +302,12 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     update({saving:true,error:false,proposal:null,notice:null})
     try{
       const cfg=await call(sid,'settings',['consult','incident','moa'].includes(name)&&value?{name,value,expectedRoute:state.cfg.advisorRoute}:{name,value})
-      if(name==='neo' && cfg?.neo===false)reset(sid)
-      if(ticket===seq && current(sid))update({cfg:cfg?.available?cfg:null,saving:false,error:cfg?.[name]!==value})
+      if((name==='neo'||name==='preset') && cfg?.neo===false)reset(sid)
+      if(ticket===seq && current(sid)){
+        const ok=cfg?.available&&(name==='preset'?Object.entries(value).every(([k,v])=>cfg[k]===v):cfg[name]===value)
+        update({cfg:cfg?.available?cfg:null,saving:false,error:!ok})
+        return ok
+      }
     }catch{if(ticket===seq)update({saving:false,error:true,cfg:null})}
   }
   let draft,adopting=false,draftEpoch=0
@@ -318,8 +350,142 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('summary',{style:{cursor:'pointer',fontWeight:600,padding:'8px 0'}},t(name)),
       h('div',{style:{...stack,padding:'6px 0 12px'}},expanded&&lazy,children))
   }
+  const shortcuts=['neo','delegate','workerLimit','advisor','advisorRoute','secondaryRoute','consult','moa','incident','checkCache','manualCache','auto','adaptive','scopes','ghost','ai','recent','reuse','brief']
+  const localKeys=['neo','ghost','auto','delegate','adaptive','scopes']
+  const defaults={order:shortcuts,pins:['neo','delegate','workerLimit'],expanded:true}
+  function layout(raw){
+    const list=v=>Array.isArray(v)?[...new Set(v.filter(k=>shortcuts.includes(k)))]:[]
+    return {order:[...new Set([...list(raw?.order),...shortcuts])],
+      pins:Array.isArray(raw?.pins)?list(raw.pins):defaults.pins,expanded:raw?.expanded!==false}
+  }
+  const enabledDot=(k,working)=>h('span',{'data-enabled-dot':k,'data-toolbox-working':working?'yes':'no','aria-hidden':true,style:{display:'inline-block',width:7,height:7,flexShrink:0,borderRadius:'50%',backgroundColor:'#16a34a',marginInlineStart:5,verticalAlign:'middle'}})
+  const pulseCss=`@keyframes toolboxBreathe34{0%,100%{opacity:1}50%{opacity:.42}}
+    @media (prefers-reduced-motion:no-preference){[data-toolbox-working="yes"]{animation:toolboxBreathe34 2.2s ease-in-out infinite}}`
+  const directOn=(cfg,k)=>cfg?.directReady&&!cfg.strict&&['smart','always'].includes(cfg[k])
+  function Tools({sid,cfg,t,change,saving,error,activity}){
+    const anchor=useRef(null)
+    const [page,tab]=useState('quick'),[edit,editing]=useState(false),[name,rename]=useState('')
+    const [home,setHome]=useState(()=>layout(ctx.storage.get('home34',defaults)))
+    const [presets,setPresets]=useState(()=>{
+      const saved=ctx.storage.get('presets34',[])
+      return Array.isArray(saved)?saved.filter(p=>typeof p?.name==='string'&&localKeys.every(k=>typeof p.values?.[k]==='boolean')).slice(0,16):[]
+    })
+    useEffect(()=>{anchor.current?.scrollIntoView({block:'nearest'})},[page,edit])
+    const busy=useValue(host.state.busy),model=useValue(host.state.model)
+    const title=k=>t(k==='auto'?'autoRisk':k)
+    function persist(next){const clean=layout(next);ctx.storage.set('home34',clean);setHome(clean)}
+    function store(next){ctx.storage.set('presets34',next);setPresets(next)}
+    function move(key,to){
+      const order=home.order.slice(),from=order.indexOf(key)
+      if(from<0||to<0||to>=order.length)return
+      order.splice(to,0,...order.splice(from,1));persist({...home,order})
+    }
+    const button=(label,action,props={})=>h('button',{type:'button',style:control,onClick:action,...props},label)
+    const line={display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}
+    const disabled=saving||cfg.strict
+    const capture=name=>({name,values:Object.fromEntries(localKeys.map(k=>[k,!!cfg[k]])),home})
+    const savePreset=()=>{
+      const key=name.trim()
+      if(!key||presets.length>=16||presets.some(p=>p.name===key))return
+      store([...presets,capture(key)]);rename('')
+    }
+    function copy(p){
+      let i=2,key
+      do{key=p.name.slice(0,24)+' ('+(i++)+')'}while(presets.some(item=>item.name===key))
+      store([...presets,{...p,name:key}])
+    }
+    const profiles=h('details',{'data-presets':'',style:control},
+      h('summary',{style:{cursor:'pointer'}},t('myModes')+' · '+presets.length),
+      h('div',{style:{...stack,paddingTop:8}},h('small',{style:muted},t('presetHelp')),
+        presets.map(p=>h('div',{key:p.name,style:line},h('span',{style:{flex:1,minWidth:60}},p.name),
+          button(t('presetApply'),async()=>{if(await change('preset',p.values))persist(p.home)},{'data-apply':'',disabled}),
+          button(t('presetUpdate'),()=>store(presets.map(row=>row===p?capture(p.name):row)),{'data-update':'',disabled}),
+          button(t('presetCopy'),()=>copy(p),{'data-copy':'',disabled:presets.length>=16}),
+          button(t('presetDelete'),()=>store(presets.filter(row=>row!==p)),{'data-remove':''}))),
+        h('div',{style:line},h('input',{'data-name':'',style:{...control,flex:1},placeholder:t('presetName'),'aria-label':t('presetName'),maxLength:32,value:name,onChange:e=>rename(e.target.value)}),
+          button(t('presetSave'),savePreset,{'data-save':'',disabled:disabled||!name.trim()||presets.length>=16||presets.some(p=>p.name===name.trim())}))))
+    const editor=()=>h('div',{style:stack},h('small',{style:muted},t('layoutHelp')),
+      h(ToggleRow,{wide:true,label:t('expandHome'),checked:home.expanded,onChange:expanded=>persist({...home,expanded})}),
+      home.order.map((k,i)=>{
+        const pinned=home.pins.includes(k)
+        return h('div',{key:k,style:line,draggable:true,onDragStart:e=>e.dataTransfer.setData('application/x-toolbox',k),
+          onDragOver:e=>e.preventDefault(),onDrop:e=>{e.preventDefault();move(e.dataTransfer.getData('application/x-toolbox'),i)}},
+          button(pinned?'★':'☆',()=>persist({...home,pins:pinned?home.pins.filter(v=>v!==k):home.pins.concat(k)}),
+            {'data-pin':k,'aria-label':title(k),'aria-pressed':pinned}),
+          h('span',{style:{flex:1,cursor:'grab'}},title(k)),
+          button('↑',()=>move(k,i-1),{'aria-label':t('moveUp')+' '+title(k),disabled:!i}),
+          button('↓',()=>move(k,i+1),{'aria-label':t('moveDown')+' '+title(k),disabled:i===home.order.length-1}))
+      }),button(t('layoutReset'),()=>persist(defaults)))
+    function directChoice(k){
+      const opts=k==='routing'?['smart','main','custom']:['off','smart','always']
+      return h('label',{key:k,style:{...line,justifyContent:'space-between'}},h('span',null,t(k),k!=='routing'&&directOn(cfg,k)&&enabledDot(k,activity[k])),
+        h('select',{'data-direct':k,style:menu,value:cfg[k],disabled:disabled||!cfg.directReady,onChange:e=>change(k,e.target.value)},
+          opts.map(v=>h('option',{key:v,value:v},t('direct'+v[0].toUpperCase()+v.slice(1))))))
+    }
+    const hints={auto:'autoDesc',delegate:'guide',adaptive:'adaptiveHelp',scopes:'scopeHelp',consult:'consultInfo',moa:'moaInfo',incident:'incidentHelp',checkCache:'cacheHelp',manualCache:'manualHelp',ai:'consent',recent:'sharing',ghost:'neo',brief:'briefInfo'}
+    const requires={consult:'advisor',manualCache:'advisor',moa:'consult',incident:'consult',checkCache:'consult',ghost:'neo',ai:'neo',recent:'ai',reuse:'ai'}
+    function setting(k){
+      const wrap=(...children)=>h('div',{key:k,'data-setting':k,style:{...stack,gap:4}},...children)
+      if(k==='workerLimit')return wrap(h('label',{style:{...line,justifyContent:'space-between'}},title(k),
+        h('select',{style:menu,value:cfg[k],disabled,onChange:e=>change(k,Number(e.target.value))},
+          [-1,0,1,2,4,8].map(n=>h('option',{value:n,key:n},n<0?t('unrestricted'):n)))))
+      if(k==='advisorRoute'||k==='secondaryRoute'){
+        const swap=v=>v==='default'?'alternate':'default',second=k==='secondaryRoute'
+        return wrap(h('label',{style:{...line,justifyContent:'space-between'}},title(k),
+          h('select',{style:menu,disabled,value:second?swap(cfg.advisorRoute):cfg.advisorRoute,
+            onChange:e=>change('advisorRoute',second?swap(e.target.value):e.target.value)},
+            h('option',{value:'default'},'Toolbox · Advisor'),h('option',{value:'alternate'},'Toolbox · Advisor B'))),
+          h('small',{style:muted},t(second?'pairHelp':'routeHelp')))
+      }
+      const needs=requires[k]&&!cfg[requires[k]],locked=cfg.strict&&!['neo','ghost','brief','reuse'].includes(k)
+      return wrap(h(ToggleRow,{wide:true,label:title(k),checked:!!cfg[k],disabled:saving||!!needs||locked,
+        description:needs?'↳ '+title(requires[k]):hints[k]&&(page!=='quick'||['consult','moa','incident','recent','ai'].includes(k))?t(hints[k]):undefined,onChange:v=>change(k,v)}),
+        k==='neo'&&cfg.neo&&h('small',{style:muted},t(cfg.ai?'aiOn':'localOnly')))
+    }
+    return h('div',{style:stack},
+      h('div',{ref:anchor,style:{height:0}}),
+      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:4,position:'sticky',top:0,zIndex:1,background:'var(--ui-bg-elevated)',paddingBlock:5}},
+        ['quick','partners','runtime'].map(k=>button(t(k),()=>{tab(k);editing(false)},
+          {key:k,'data-page':k,'aria-pressed':page===k,style:{...control,padding:'8px 3px',fontWeight:page===k?650:400,
+            background:page===k?'var(--ui-bg-secondary)':'transparent',borderColor:page===k?'currentColor':'transparent'}}))),
+      error&&h('small',{role:'alert'},t('error')),
+      page==='quick'?h('div',{style:stack},h(Modes,{cfg,t,change,saving}),profiles,
+        button(t(edit?'layoutDone':'layoutEdit'),()=>editing(!edit),{'data-edit':''}),
+        edit?editor():h('details',{key:String(home.expanded),open:home.expanded},h('summary',{style:{cursor:'pointer'}},t('common')),
+          h('div',{style:{...stack,paddingTop:8}},home.order.filter(k=>home.pins.includes(k)).map(setting)))):
+      page==='partners'?h('div',{style:stack},cfg.strict&&h('small',null,t('locked')),
+        h('small',{style:muted},t(cfg.directReady?'directInfo':'directStock')),
+        ['council','dispatch','routing'].map(directChoice),
+        cfg.routing==='custom'&&['pick_advisor','pick_research','pick_implement','pick_analyze','pick_review'].map(k=>
+          h('label',{key:k+cfg[k],style:{...line,justifyContent:'space-between'}},t(k),h('input',{style:{...menu,minWidth:0,width:'62%'},disabled:disabled||!cfg.directReady,
+            defaultValue:cfg[k],placeholder:'smart / main / model ID',maxLength:80,onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur()}},
+            onBlur:e=>{const v=e.target.value.trim()||'smart';if(v!==cfg[k])change(k,v)}}))),
+        setting('workerLimit'),setting('neo'),
+        h('details',null,h('summary',{style:{cursor:'pointer'}},t('directMore')),
+          h('div',{style:{...stack,paddingTop:8}},shortcuts.filter(k=>!['workerLimit','neo'].includes(k)).map(setting)))):
+        h('div',{style:stack},h('strong',null,model),h(Runtime,{sid,t,busy,expanded:true})))
+  }
   function Team(){
     const [box,t]=useBox(),sid=useValue(host.state.focusedSessionId)
+    const busy=useValue(host.state.busy),gateway=useValue(host.state.gateway)
+    const [live,setLive]=useState(null)
+    const council=box.sid===sid&&directOn(box.cfg,'council'),dispatch=box.sid===sid&&directOn(box.cfg,'dispatch')
+    useEffect(()=>{
+      if(!sid||gateway!=='open'||(!council&&!dispatch)){setLive(null);return}
+      let cancelled=false,timer
+      async function check(){
+        let status
+        try{status=await host.request('session.toolbox_status',{session_id:sid},2500)}catch{}
+        if(cancelled||!current(sid))return
+        const valid=status?.protocol===1
+        const a=valid&&status.advising===true,w=valid&&Array.isArray(status.workers)&&status.workers.some(x=>x.state==='running')
+        setLive(prev=>prev?.sid===sid&&prev.a===a&&prev.w===w?prev:{sid,a,w})
+        if(busy||w||a)timer=setTimeout(check,valid?950:2500)
+      }
+      check()
+      return ()=>{cancelled=true;clearTimeout(timer)}
+    },[sid,council,dispatch,busy,gateway])
+    const activity={council:council&&live?.sid===sid&&live?.a,dispatch:dispatch&&live?.sid===sid&&live?.w}
     useValue(host.state.focusedStoredSessionId);useValue(host.state.model);useValue(host.state.cwd)
     const [opened,setOpened]=useState(false)
     const key=scope()
@@ -339,10 +505,12 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     }
     const row=(name,desc)=>h(ToggleRow,{wide:true,label:t(name),description:desc?t(desc):undefined,
       checked:!!cfg?.[name],disabled:!!box.saving,onChange:v=>change(name,v)})
-    return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'))),
-      h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(365px,85vw)',padding:14,maxHeight:'70vh',overflowY:'auto'}},
-        h(Modes,{cfg,t,change,saving:box.saving}),row('neo'),
-        cfg?.neo&&h('small',{style:muted},t(cfg.ai?'aiOn':'localOnly')),
+    return h(Popover,{modal:true,open:opened,onOpenChange:setOpened},h(PopoverTrigger,{asChild:true},h(Button,{size:'sm',variant:'ghost',type:'button'},t('team'),
+      (council||dispatch)&&enabledDot('team',activity.council||activity.dispatch))),
+      h('style',null,pulseCss),
+      h(PopoverContent,{'data-toolbox-controls':'',side:'top',style:{...stack,width:'min(420px,90vw)',padding:'0 12px 12px',maxHeight:'min(76vh,650px)',overflowY:'auto'}},
+        sid?h(Tools,{key:sid,sid,cfg,t,change,saving:box.saving,error:box.error,activity}):h(Modes,{cfg,t,change,saving:box.saving}),
+        !sid&&row('neo'),
         !sid&&cfg?.mode==='custom'&&h('div',{style:stack},row('advisor','manual'),row('delegate','guide')),
         !sid?h('small',{style:muted},t('first')+' '+t('firstMore')):
           h(Button,{size:'sm',variant:'ghost',type:'button',onClick:()=>{setOpened(false);host.navigate(sdk.pluginSettingsHref(id,'settings'))}},t('more'))))
@@ -501,9 +669,9 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('div',null,t('actualModel')+': '+(summary_model||t('unknown'))),
       h('div',null,t('verifyAccount')+': '+t(proof)))
   }
-  function Runtime({sid,t,busy}){
+  function Runtime({sid,t,busy,expanded=false}){
     const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
-    const [opened,open]=useState(false),[view,set]=useState(null),[revision,reload]=useState(0)
+    const [opened,open]=useState(expanded),[view,set]=useState(null),[revision,reload]=useState(0)
     const integrated=typeof sdk.publishComposerGhost==='function'
     useEffect(()=>{
       set(null)
@@ -608,7 +776,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         cfg.brief && h(Brief,{sid,t,key:sid})),
       cfg&&h(Group,{name:'suggestGroup',t,key:'neo-'+sid},
         !cfg.neo?t('needNeo'):h('div',{style:stack},h('small',{style:muted},t('intro')),
-          typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
+          typeof cfg.ghost==='boolean' && toggle('ghost','neoKeys'),
           !cfg.strict&&toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),
             h('label',null,t('budget'),' ',h('select',{style:menu,disabled:saving,value:cfg.budget,onChange:e=>save('budget',Number(e.target.value))},[512,1024,2048].map(v=>h('option',{style:menu,key:v,value:v},v)))),toggle('reuse')),
           h('button',{style:control,onClick:()=>update({proposal:{intent:'failure',sample:true},notice:{status:'preview'}})},t('sample')),
@@ -631,39 +799,48 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         diagnose && h(Typing,{t,key:sid})))
   }
   // Only a focused, docked chat may authorize its own strip. No draft is cached.
+  // Observe the editor without resizing the transcript. Reserve the dock row for
+  // the proposal lifetime, not for each asynchronous empty-draft check.
+  const valid={current:null}
   function Activity(){
-    const [allowed,setAllowed]=useState(null)
-    const {sessionId,focused,busy,scrolledUp,onActivity,composer}=sdk.useChatOverlay(allowed?38:0)
+    const {sessionId,focused,busy,scrolledUp,onActivity}=sdk.useChatOverlay(0)
     const [{sid,proposal}]=useBox()
-    const valid=useRef(null)
     useEffect(()=>{
       if(!proposal || sessionId!==sid || !focused || busy || scrolledUp || !current(sid))return
-      let revision=0,delay
+      let revision=0,delay,active=true
       const check=async()=>{
         const ticket=++revision
         try{
           const empty=await host.composer.getDraft(sid)===''
-          if(ticket===revision && empty && current(sid) && state.proposal===proposal){
-            valid.current=proposal;setAllowed(proposal)
+          if(active && ticket===revision && empty && current(sid) && state.proposal===proposal){
+            valid.current=proposal;update({ready:proposal})
           }
-        }catch{/* Keep the suggestion hidden when the editor is unavailable. */}
+        }catch{/* No editor, no suggestion. */}
       }
       const hide=()=>{
         revision++;clearTimeout(delay)
-        valid.current=null;setAllowed(null)
+        if(valid.current===proposal){valid.current=null;update({ready:null})}
       }
       const off=onActivity(event=>{
         if(event.type!=='input')return
         hide();delay=setTimeout(check,100)
       })
       check()
-      return ()=>{off();hide()}
+      return ()=>{active=false;off();hide()}
     },[sessionId,sid,proposal,focused,busy,scrolledUp,onActivity])
-    if(!proposal || allowed!==proposal || sessionId!==sid || !focused || busy || scrolledUp)return null
-    return h('div',{style:{position:'absolute',left:composer.left,top:Math.max(0,composer.top-36),width:composer.width}},h(Strip,{valid}))
+    return null
+  }
+  function SuggestionDock(){
+    const [{proposal,ready,cfg,sid}]=useBox()
+    if(!proposal||!cfg?.neo||!current(sid))return null
+    return h('div',{'data-neo-dock':'',style:{height:34,minWidth:0,width:'100%'}},
+      (!overlay||ready===proposal)&&h(Strip,{valid}))
   }
   function NativeGhost({sid,text,accept,dismiss}){
-    useEffect(()=>sdk.publishComposerGhost({sessionId:sid,profile:'default',text,accept,dismiss}),[sid,text,accept,dismiss])
+    const actions=useRef({accept,dismiss})
+    actions.current={accept,dismiss}
+    useEffect(()=>sdk.publishComposerGhost({sessionId:sid,profile:'default',text,
+      accept:()=>actions.current.accept(),dismiss:()=>actions.current.dismiss()}),[sid,text])
     return null
   }
   function Strip({valid}={}){
@@ -681,7 +858,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
         if(!eligible())return
         if(draft!==''){update({notice:{status:'draft'},proposal:null});return}
         const inserted=await host.composer.insertText(sid,text,{mode:'inline'})
-        if(inserted && await host.composer.getDraft(sid)===text && eligible())feedback(sid,proposal,true)
+        if(inserted && await host.composer.getDraft(sid)===text && !disposed && !host.state.busy.get())feedback(sid,proposal,true)
         if(proposal===state.proposal)update(inserted?{proposal:null}:{notice:{status:'error'},proposal:null})
       }catch{if(proposal===state.proposal)update({notice:{status:'error'},proposal:null})}
       finally{inserting.current=false}
@@ -730,7 +907,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
   ctx.register({id:'reading',area:COMPOSER_AREAS.underside,render:Reading})
   ctx.register({id:'first',area:COMPOSER_AREAS.middleware,data:{handler:prepare}})
   if(overlay)ctx.register({id:'activity',area:sdk.CHAT_OVERLAY_AREA,render:Activity})
-  else ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:Strip})
+  ctx.register({id:'next',area:COMPOSER_AREAS.underside,render:SuggestionDock})
   // New chat clears the selection before resolving the model. Resolution itself
   // must not discard the user's choices made while the model was loading.
   const navigated=()=>update({})

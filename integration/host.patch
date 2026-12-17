@@ -1144,7 +1144,7 @@ diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonica
 index 9bdb6711..8812e350 100644
 --- a/tui_gateway/contracts/canonical.py
 +++ b/tui_gateway/contracts/canonical.py
-@@ -185,6 +185,28 @@ class CanonicalSessionInfoParams(Params):
+@@ -185,6 +185,29 @@ class CanonicalSessionInfoParams(Params):
      session_id: str
  
  
@@ -1153,6 +1153,7 @@ index 9bdb6711..8812e350 100644
 +    levels: list[str]
 +    remaining: int | None
 +    workers: list[dict[str, str]]
++    advising: bool = False
 +    effort: str | None
 +    phase: str
 +    reuses: int

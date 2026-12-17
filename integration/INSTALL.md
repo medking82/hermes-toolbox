@@ -1,4 +1,6 @@
-# Hermes Toolbox 3.3.0 · Linux x64 / macOS arm64 实验性集成补丁
+# Hermes Toolbox 3.4.0 · Linux x64 / macOS arm64 实验性集成补丁
+
+构建候选宿主时还需应用 `integration/team.patch`，将 `integration/toolbox_team.py` 复制到候选宿主的 `agent/toolbox_team.py`。该补丁为直接订阅会话提供独立顾问与原生委派选模。两项默认关闭，仅在当前会话授权后使用，消耗订阅额度。普通 ZIP 不含宿主接口。切换自定义模型或调度策略会撤销两项授权。离线测试入口：在隔离宿主的 Python 环境中执行 `python -m unittest discover -s integration -p test_team.py`。
 
 仅用于停止运行的隔离副本。Linux x64 或 macOS arm64，每包只支持一个版本及匹配的 Desktop 构建：1.0.5 (`e84079c39520fd83a678a41cbeaab2c01dc4c114`) 或 1.0.6 (`bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`)。先回滚旧包再升级。Marketplace 不会安装补丁。
 

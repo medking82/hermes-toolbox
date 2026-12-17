@@ -18,6 +18,22 @@ with patch.dict(sys.modules,{'toolbox':tb}):
 
 
 class Contract(unittest.TestCase):
+    def test_direct_modes_are_chat_scoped(self):
+        self.assertEqual(self.call()['council'],'off')
+        self.assertEqual(self.call()['dispatch'],'off')
+        self.assertEqual(self.call()['routing'],'smart')
+        self.assertEqual(self.call(name='council',value='always'),tb.DENIED)
+        with patch.object(self.rpc['settings'].__self__.ctx,'toolbox_direct',Mock(),create=True):
+            self.set('dispatch','smart')
+            self.set('council','always')
+            self.assertFalse(self.call()['consult'])
+            self.assertEqual(self.call(sid='other')['dispatch'],'off')
+            self.set('routing','main')
+            self.assertEqual(self.call()['council'],'off')
+            self.assertEqual(self.call()['dispatch'],'off')
+            self.set('strict',True)
+            self.assertEqual(self.call(name='dispatch',value='always'),tb.DENIED)
+
     def test_manual_reuse_scope_and_expiry(self):
         args=dict(question='Which test?',evidence='Private fixture 394')
         self.assertEqual(self.call(name='manualCache',value=True),tb.DENIED)
@@ -318,15 +334,35 @@ class Contract(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_neo_silence_and_open_work(self):
-        for reply in ('没有错误，已完成。','已给出建议，等待你确认。','没有未提交的改动。',
+        for reply in ('失败原因已查明，重试成功。','测试失败。最终全部通过。','0 errors, 0 failures.',
+                      '部署失败。已恢复正常。','Error resolved. All checks passed.', '方案已经落实。','没有报错。','未出现错误。',
+                      '没有错误，已完成。','已给出建议，等待你确认。','没有未提交的改动。',
                       'No failures.','No uncommitted changes.', 'Build failed but is now fixed.',
                       '测试未发现错误。','PR 已合并。','第一张已完成，等你确认。','没有失败，测试通过。',
                       'Build failed. The issue is resolved.', 'テストに失敗しました。修正済みです。','오류 없음'):
             self.assertIsNone(tb.next_intent(reply),reply)
-        for reply,kind in [('尚未提交。','diff'),('修复完成，但部署失败。','failure'),
+        for reply,kind in [('已修复登录，但保存仍然报错。','failure'),('Build failed. Tests are still failing.','failure'),
+                           ('测试通过，部署失败。','failure'),('尚未提交。','diff'),('修复完成，但部署失败。','failure'),
                            ('Build failed and remains unresolved.','failure'),('Tests passed, but deployment failed.','failure'),
                            ('测试失败，原因尚未确认。','failure'),('PR is awaiting review.','prStatus')]:
             self.assertEqual(tb.next_intent(reply),kind,reply)
+
+    def test_local_preset_cannot_copy_consent(self):
+        preset=dict(auto=True,delegate=True,adaptive=True,neo=True,ghost=True,scopes=False)
+        for key in ('recent','advisor','consult','ai','moa','strict','workerLimit','advisorRoute'):
+            self.assertEqual(self.call(name='preset',value={**preset,key:True}),tb.DENIED)
+        self.assertEqual(self.call(name='preset',value={'auto':1}),tb.DENIED)
+        self.set('workerLimit',0)
+        result=self.call(name='preset',value=preset)
+        self.assertEqual(result['mode'],'custom')
+        self.assertTrue(all(result[k]==v for k,v in preset.items()))
+        self.assertEqual(result['workerLimit'],0)
+        self.assertFalse(any(result[k] for k in ('ai','recent','consult','advisor','moa')))
+        self.set('ai',True);self.set('recent',True)
+        self.assertFalse(self.call(name='preset',value={**preset,'neo':False})['recent'])
+        self.assertFalse(self.call(sid='b')['neo'])
+        self.set('strict',True)
+        self.assertEqual(self.call(name='preset',value=preset),tb.DENIED)
 
     def test_modes_preserve_limits_and_never_grant_consent(self):
         self.set('workerLimit',0)

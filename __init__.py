@@ -16,7 +16,9 @@ import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False, mode='normal')
-VERSION = '3.3.0'
+PICKS = tuple('pick_'+role for role in ('advisor','research','implement','analyze','review'))
+DEFAULTS.update(council='off',dispatch='off',routing='smart',**dict.fromkeys(PICKS,'smart'))
+VERSION = '3.4.0'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -139,6 +141,12 @@ GAPS = (('prStatus',r'\bPR\b|pull request|合并|合併|维护者|維護者'),
 def next_intent(text):
     for line in reversed(re.split(r'[。！？!?;；\n]|\.\s+',text[-1800:])):
         line = re.split(r'但(?:是)?|然而|不过|\b(?:but|however)\b',line,flags=re.I)[-1]
+        # A later outcome supersedes an earlier failure, not the reverse.
+        last = re.split(r'[,，]', line)[-1]
+        if re.search(r'(?i)重[试試]成功|已恢[复復]正常|已[经經]落[实實]|(?:未出[现現]|[没沒]有)[报報][错錯]|未出[现現][错錯][误誤]|\b0 (?:errors?|failures?)\b',last):
+            break
+        if last != line and re.search(INTENTS[0][1],last,re.I):
+            line = last
         if re.search(r'(?i)(?:等(?:待)?你|请|請)(?:确认|確認)|awaiting your approval|已合[并併]|\balready merged\b|(?:没有|沒有|无|無|未发现|未發現)(?:任何)?(?:错误|錯誤|失败|失敗|未提交)|\bno (?:failures?|uncommitted changes|errors?)\b|修正済み|오류 없음',line):
             break
         if re.search(r'(?i)未提交|\buncommitted changes\b',line):
@@ -270,6 +278,11 @@ class Toolbox:
         saved = self.ctx.state.get(key, {})
         values = {name: saved.get(name) if type(saved.get(name)) is type(default) else default
                   for name, default in DEFAULTS.items()}
+        if (values['strict'] or values['routing'] not in ('smart','main','custom') or
+                any(values[k] not in ('off','smart','always') for k in ('council','dispatch'))):
+            values.update(council='off',dispatch='off')
+        if values['council']!='off':
+            values['consult']=False
         if values['budget'] not in (512, 1024, 2048):
             values['budget'] = 512
         if values['workerLimit'] not in LIMITS:
@@ -306,8 +319,41 @@ class Toolbox:
                 if writing != ({'name','value','expectedRoute'} if enabling else {'name','value'}):
                     return DENIED
                 name, value = params['name'], params['value']
+                if name == 'preset':
+                    # Local preferences only. Do not replay consent, routing or worker limits.
+                    if (cfg['strict'] or not isinstance(value,dict)
+                            or set(value) != {'neo','ghost','auto','delegate','adaptive','scopes'}
+                            or not all(type(v) is bool for v in value.values())):
+                        return DENIED
+                    cfg.update(value,mode='custom')
+                    self.collab.pop(sid,None)
+                    name, value = 'neo', cfg['neo']
                 if not isinstance(name,str) or name not in cfg or type(value) is not type(cfg[name]):
                     return DENIED
+                if name in ('council','dispatch','routing',*PICKS):
+                    if (cfg['strict'] or not callable(getattr(self.ctx,'toolbox_direct',None))) and value!='off':
+                        return DENIED
+                    if name in ('council','dispatch'):
+                        if value not in ('off','smart','always'):
+                            return DENIED
+                        if name=='council' and value!='off':
+                            cfg['consult']=False
+                        if name=='dispatch' and value!='off':
+                            cfg.update(delegate=False,auto=False)
+                    else:
+                        if name=='routing' and value not in ('smart','main','custom'):
+                            return DENIED
+                        if name in PICKS and not re.fullmatch(r'(?:smart|main|(?:gpt|claude)-[a-z0-9.-]{1,72})',value):
+                            return DENIED
+                        cfg.update(council='off',dispatch='off')
+                    cfg['mode']='custom'
+                if name=='consult' and value and cfg['council']!='off':
+                    return DENIED
+                if name=='strict' or (name=='mode' and value!='custom'):
+                    cfg.update(council='off',dispatch='off')
+                if name in ('council','dispatch','routing','mode','strict',*PICKS):
+                    self.ctx.state.set('direct_'+key,secrets.token_hex(12))
+                    self.collab.pop(sid,None)
                 if name == 'budget' and value not in (512,1024,2048):
                     return DENIED
                 if name=='workerLimit' and value not in LIMITS:
@@ -348,7 +394,7 @@ class Toolbox:
                     self.ctx.state.set('neo_consent_'+key,secrets.token_hex(12))
                 if not cfg['advisor']:
                     cfg['manualCache']=False
-                if (name=='mode' and value=='normal') or name in ('advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles','manualCache'):
+                if (name=='mode' and value=='normal') or name in ('council','advisor','consult','advisorRoute','incident','checkCache','strict','moa','roles','manualCache'):
                     self.drop_manual(sid)
                     self.checks.pop(sid,None)
                     self.ctx.state.set('consent_'+key,secrets.token_hex(12))
@@ -369,7 +415,7 @@ class Toolbox:
                 if name in ('advisor','advisorRoute','consult','roles'):
                     self.pending.pop(sid,None)
                 _, cfg = self.read(sid)
-            return dict(available=True,toolbox_version=VERSION,**cfg)
+            return dict(available=True,directReady=callable(getattr(self.ctx,'toolbox_direct',None)),toolbox_version=VERSION,**cfg)
 
     @contextmanager
     def state_transaction(self):
@@ -437,7 +483,7 @@ class Toolbox:
 
     @staticmethod
     def protects_workers(cfg):
-        return cfg['delegate'] or cfg['auto'] or cfg['adaptive'] or cfg['scopes'] or cfg['workerLimit']>=0
+        return cfg['dispatch']!='off' or cfg['delegate'] or cfg['auto'] or cfg['adaptive'] or cfg['scopes'] or cfg['workerLimit']>=0
 
     @staticmethod
     def restricted_turn(db,sid,turn,mark=False):
@@ -456,7 +502,7 @@ class Toolbox:
         with self.lock:
             self.adopt(session_id, _.get('conversation_history'), _.get('is_first_turn'))
             previous=self.collab.get(session_id)
-            if previous and previous['turn']==turn_id and (previous.get('consultation') or 'ceiling' in previous):
+            if previous and previous['turn']==turn_id and (previous.get('consultation') or 'ceiling' in previous or 'direct' in previous):
                 return ''
             self.turns.pop(session_id,None)
             self.pending.pop(session_id,None)
@@ -465,6 +511,7 @@ class Toolbox:
                 key, cfg = self.read(session_id)
                 neo_epoch=self.ctx.state.get('neo_consent_'+key)
                 advisor_epoch=self.ctx.state.get('consent_'+key)
+                direct_epoch=self.ctx.state.get('direct_'+key)
             risk = False
             text = _.get('user_message')
             workers=self.protects_workers(cfg)
@@ -501,6 +548,8 @@ class Toolbox:
                     _.get('platform')=='desktop' and not _.get('parent_session_id') and
                     not self.ctx.in_delegated_child(include_subprocesses=True)) else None
             row=self.collab[session_id]
+            if cfg['dispatch']!='off' or cfg['council']!='off':
+                row['direct']=False
             if cfg['consult']:
                 row['epoch']=advisor_epoch
                 msg=_.get('user_message')
@@ -523,6 +572,27 @@ class Toolbox:
                 self.pending[session_id]=row
         question=_.get('user_message') if topic and cfg['moa'] else None
         advice = self.consult_once(session_id,turn_id,topic,row,cfg['advisorRoute'],question) if topic else ''
+        if ('direct' in row and not denied and not cfg['strict'] and _.get('platform')=='desktop'
+                and not _.get('parent_session_id') and not self.ctx.in_delegated_child(include_subprocesses=True)):
+            msg=_.get('user_message')
+            def active():
+                with self.state_transaction():
+                    return (self.collab.get(session_id) is row and direct_epoch is not None
+                            and self.ctx.state.get('direct_'+key)==direct_epoch and self.read(session_id)[1]==cfg)
+            safe_msg=(isinstance(msg,str) and msg.strip() and len(msg)<=4000 and not CONTINUE.fullmatch(msg)
+                      and not restricted_text(msg) and not PRIVATE.search(msg) and not LOCAL_ONLY.search(msg))
+            consult=safe_msg and (cfg['council']=='always' or (cfg['council']=='smart' and category(msg)))
+            try:
+                if cfg['dispatch']!='off' or consult:
+                    advice+=self.ctx.toolbox_direct(session_id,turn_id,active,cfg,msg if consult else None)
+                    row['direct']=active()
+                    if cfg['dispatch']!='off' and row['direct']:
+                        sample=text[:4000] if isinstance(text,str) else ''
+                        guide=cfg['dispatch']=='always' or bool(RISK.search(sample) or COMPLEX.search(sample))
+                        advice+='If authorized to delegate, include exactly one [role:research], [role:implement], [role:analyze] or [role:review] in each task context after any required markers.\n'
+            except Exception:
+                row['direct']=False
+                advice+='Toolbox could not verify this subscription or role. Continue locally.\n'
         if cfg['scopes'] and not denied and not cfg['strict']:
             advice+=('For multi-task delegate_task batches, each task context must begin (after any '
                      '[toolbox-after:ID]) with [writes:src/a,src/b] listing disjoint relative paths or '
@@ -666,6 +736,9 @@ class Toolbox:
         if session_id:
             try:
                 cfg=self.read(session_id)[1]
+                current=self.collab.get(session_id,{})
+                if cfg['dispatch']!='off' and (action!='spawn' or current.get('turn')!=turn_id or not current.get('direct')):
+                    return {'action':'block','message':'No verified Toolbox worker route. Continue locally.'}
                 if cfg['strict']:
                     return {'action':'block','message':'No verified same-account route for this child. Continue locally.'}
                 if self.protects_workers(cfg):
