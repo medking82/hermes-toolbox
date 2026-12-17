@@ -23,4 +23,6 @@ toolbox check && toolbox apply && toolbox verify
 
 仅在确认 Hermes 命令指向该隔离副本且 HERMES_HOME 指向 PROFILE 后，使用 `hermes plugins enable hermes-toolbox`，并在 Desktop 插件管理启用界面。不要同时启用旧组件。严格压缩需显式选择 `context.same_account=true`、`context.engine=hermes-toolbox`，按需设置 `compression.enabled=true`、`compression.prepare_ahead=true`、`compression.codex_responses_native=false`。使用 `hermes config set` 逐项设置。证明不足时保留原文。顾问和预测默认保持关闭。离线测试不证明真实订阅计费或性能对等。
 
+预压缩交接仅限同一进程、同一配置和同一会话。恢复时核对保存内容，采用前再次核对生成时的订阅绑定。交接证明只在内存中保留，最多 256 条；保存记录只增加随机标记，不写入账号指纹或凭据。进程重启、证明失效、切换账号或历史不匹配时不复用。未核实当前主请求的账号时保留原文。
+
 回滚：先恢复原配置选择、停用插件并退出隔离副本，再在同一 shell 执行 `toolbox rollback`。核对原文件后才升级 Hermes。遇到未知修改会拒绝覆盖；保留安装包和备份排查。只回滚清单内文件，不删除用户数据或缓存。

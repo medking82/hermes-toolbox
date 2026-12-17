@@ -13,6 +13,94 @@ from agent.subagents import background
 from hermes_constants import hermes_home_key
 
 
+class PreparedHandoff(unittest.TestCase):
+    def setUp(self):
+        from agent import prepared_compaction as pc, subscription_summary as sub
+        self.store = {}
+        self.key = pc.SAVED_SUMMARY_KEY
+        self.rows = [dict(role='user', content='synthetic input ' * 200)]
+
+        def engine():
+            e = sub.AccountCompressor.__new__(sub.AccountCompressor)
+            e._binding = NS(active=True, confirmed=True)
+            e.api_key, e.provider, e.api_mode = 'fixture-A', sub.PROVIDER, 'codex_responses'
+            e.base_url, e.model = sub.ENDPOINT, 'fixture-astra'
+            e._session_id = 'synthetic-reopen'
+            e.prepared_compaction = PreparedCompaction()
+            e._active_compression_telemetry = {'attempt_id': 'new'}
+            self.enterContext(patch.object(e, '_durable_write', side_effect=lambda op, desc, data:
+                                           self.store.update(json.loads(json.dumps(data))) or True))
+            self.enterContext(patch.object(e, '_durable_read', side_effect=lambda *args: (True, self.store.get(self.key))))
+            return e
+
+        self.source, self.target = engine(), engine()
+        proof = self.source.prepared_origin_proof = NS(active=True, stamp=self.source._route_stamp())
+        self.source.prepared_compaction._entry = pc.PreparedSummary(
+            self.source._session_id, 0, 1, (pc._message_identity(self.rows[0]),),
+            'checkpoint', 'body', origin_proof=proof, toolbox_proof=('old', 'gpt-6.1-terra', 'bound'))
+        self.source._save_prepared_summary()
+        self.assertNotIn('fixture-A', json.dumps(self.store))
+
+    def take(self):
+        return self.target._take_prepared_summary(self.rows, 0, fresh=False, provider_context=False)
+
+    def test_same_route_reopens_and_commits_once(self):
+        candidate = self.take()
+        self.assertIsNotNone(candidate)
+        self.assertTrue(candidate.restored)
+        with patch.object(self.target, '_record_summary_success'):
+            self.assertEqual(self.target._adopt_prepared_summary(candidate), 'checkpoint')
+        self.assertTrue(self.target._active_compression_telemetry['prepared_summary'])
+        self.assertEqual(self.target._toolbox_receipt, ('new', 'gpt-6.1-terra', 'bound'))
+        self.assertIsNone(self.take())
+
+    def test_changed_binding(self):
+        self.target.api_key = 'fixture-B'
+        self.assertIsNone(self.take())
+        self.assertEqual(self.target._toolbox_miss, ('new', 'binding'))
+
+    def test_other_agent_used_different_account_in_between(self):
+        from copy import copy
+        other = copy(self.target)
+        other.api_key = 'fixture-B'
+        other.prepared_origin_proof = None
+        other.adopt_main_credential(other)
+        self.assertIsNone(self.take())
+
+    def test_missing_generation_proof(self):
+        from agent import subscription_summary as sub
+        with patch.object(sub, '_handoffs', {}):
+            self.assertIsNone(self.take())
+        self.assertEqual(self.target._toolbox_miss, ('new', 'binding'))
+
+    def test_cannot_replay_saved_row(self):
+        saved = self.store.copy()
+        self.assertIsNotNone(self.take())
+        self.store.update(saved)
+        self.target.prepared_compaction = PreparedCompaction()
+        self.assertIsNone(self.take())
+
+    def test_unconfirmed_recipient(self):
+        self.target._binding.confirmed = False
+        self.assertIsNone(self.take())
+
+    def test_changed_transcript(self):
+        self.rows[0]['content'] = 'different history'
+        self.assertIsNone(self.take())
+
+    def test_altered_row(self):
+        self.store[self.key]['body'] = 'substituted'
+        self.assertIsNone(self.take())
+
+    def test_revoked_after_take(self):
+        from agent import context_compressor as cc
+        candidate = self.take()
+        self.assertIsNotNone(candidate)
+        self.source._invalidate_binding()
+        with self.assertRaises(cc.AuxiliaryExplicitCancellation):
+            self.target._adopt_prepared_summary(candidate)
+
+
 class PortableRoute(unittest.TestCase):
     def test_explicit_fast_group(self):
         import os

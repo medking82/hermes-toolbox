@@ -156,7 +156,7 @@ index 609c763c..04e7242b 100644
          return False
      mode = getattr(agent, "codex_responses_native_compaction", False)
 diff --git a/agent/prepared_compaction.py b/agent/prepared_compaction.py
-index 4877ff19..7521b6a0 100644
+index 4877ff19..698af53f 100644
 --- a/agent/prepared_compaction.py
 +++ b/agent/prepared_compaction.py
 @@ -136,6 +136,9 @@ class PreparedSummary(_Window):
@@ -187,7 +187,31 @@ index 4877ff19..7521b6a0 100644
          self.spliced_attempt_id: Optional[str] = None
          self._boundaries = 0  # discard() calls that dropped something; a wait that spans one was discarded
          self._restored_for: Optional[str] = None  # the session whose saved summary was looked up
-@@ -460,6 +468,7 @@ class PreparedCompaction:
+@@ -339,8 +347,12 @@ class PreparedCompaction:
+             entry = self._entry if self._entry is not None and self._entry.session_id == session_id else None
+             if entry is not None:
+                 self._entry = None
++        row = _saved_row(entry) if entry is not None else None
++        seal = getattr(compressor, 'seal_prepared_row', None)
++        if row is not None and callable(seal):
++            seal(entry, row)
+         if entry is not None and compressor._durable_write(
+-            "patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: _saved_row(entry)},
++            "patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: row},
+         ):
+             self._restored_for = None  # should this state serve the session again, it reloads the row
+             _record("saved", reason=code, origin=_origin(entry))
+@@ -375,6 +387,9 @@ class PreparedCompaction:
+             return
+         compressor._durable_write("patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: None})
+         entry = _from_saved_row(row)
++        recover = getattr(compressor, 'recover_prepared_row', None)
++        if entry is not None and entry.session_id == session_id and callable(recover):
++            entry = recover(entry, row)
+         if entry is None:
+             miss: Optional[_Miss] = _Miss("shape_changed", "saved summary unreadable")
+         elif entry.session_id != session_id:
+@@ -460,6 +475,7 @@ class PreparedCompaction:
                  if self._pending is pending:
                      self._pending = None
                  # A pass that published after the snapshot above planned on the pre-compaction transcript.
@@ -195,7 +219,7 @@ index 4877ff19..7521b6a0 100644
                  self._entry = None
                  if pending is not None:
                      # Done already, or superseded: stop paying for it.
-@@ -639,6 +648,8 @@ class PreparedCompaction:
+@@ -639,6 +655,8 @@ class PreparedCompaction:
                      summary, worker._previous_summary,
                      call_state={name: getattr(worker, name, None) for name in _SUMMARY_CALL_STATE},
                      telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
@@ -204,7 +228,7 @@ index 4877ff19..7521b6a0 100644
                  )
                  logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
                              window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)
-@@ -659,6 +670,7 @@ class PreparedCompaction:
+@@ -659,6 +677,7 @@ class PreparedCompaction:
                  if entry is not None and self._pending is token:
                      event = "pass_completed"
                  if self._pending is token:
@@ -212,7 +236,7 @@ index 4877ff19..7521b6a0 100644
                      self._pending = None
                      if entry is not None:
                          self._entry = entry
-@@ -731,6 +743,11 @@ def hand_over(source: Any, target: Any) -> None:
+@@ -731,6 +750,11 @@ def hand_over(source: Any, target: Any) -> None:
      state = getattr(live, "prepared_compaction", None)
      if state is None or getattr(detached, "prepared_compaction", None) is None:
          return
@@ -226,20 +250,24 @@ index 4877ff19..7521b6a0 100644
  
 diff --git a/agent/subscription_summary.py b/agent/subscription_summary.py
 new file mode 100644
-index 00000000..38e933fd
+index 00000000..e914bea8
 --- /dev/null
 +++ b/agent/subscription_summary.py
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,652 @@
 +"""Hermes ContextEngine: pin summaries to the active direct Codex or Claude subscription."""
 +from __future__ import annotations
 +
 +import hmac
 +import json
 +import logging
++import os
 +import re
 +import secrets
++import threading
 +import time
++from collections import OrderedDict
 +from contextlib import closing, nullcontext
++from dataclasses import replace
 +from types import SimpleNamespace
 +
 +import httpx
@@ -248,6 +276,7 @@ index 00000000..38e933fd
 +from agent.agent_init import _parse_compression_config
 +from agent import codex_headers
 +from hermes_cli.config import load_config
++from hermes_constants import hermes_home_key
 +
 +log = logging.getLogger(__name__)
 +PROVIDER = 'openai-codex'
@@ -544,6 +573,20 @@ index 00000000..38e933fd
 +
 +_PROOF_KEY = secrets.token_bytes(32)
 +
++# A saved row carries only a nonce. Never persist a route fingerprint or
++# reconstruct origin from the receiving agent. Losing the process is a miss.
++_handoffs = OrderedDict()
++_handoff_lock = threading.Lock()
++
++
++def _scope(sid):
++    return os.getpid(), hermes_home_key(), sid
++
++
++def _row_mac(row):
++    encoded = json.dumps(row, sort_keys=True, separators=(',', ':'), allow_nan=False)
++    return hmac.digest(_PROOF_KEY, encoded.encode(), 'sha256')
++
 +
 +class AccountCompressor(cc.ContextCompressor):
 +    reuse_prepared_on_manual = True
@@ -571,7 +614,52 @@ index 00000000..38e933fd
 +
 +    def _valid_origin(self, candidate):
 +        proof = getattr(candidate, 'origin_proof', None)
++        if getattr(candidate, 'restored', False):
++            if (getattr(proof, 'scope', None) != _scope(self._session_id)
++                    or candidate.session_id != self._session_id):
++                return False
++            proof = proof.source
 +        return bool(proof and proof.active and proof.stamp and proof.stamp == self._route_stamp())
++
++    def seal_prepared_row(self, entry, row):
++        scope = _scope(entry.session_id)
++        with _handoff_lock:
++            _handoffs.pop(scope, None)
++            if not self._valid_origin(entry) or not entry.toolbox_proof:
++                return
++            row['toolbox_nonce'] = secrets.token_hex(16)
++            try:
++                digest = _row_mac(row)
++            except (TypeError, ValueError, RecursionError):
++                return
++            origin = entry.origin_proof.source if entry.restored else entry.origin_proof
++            _handoffs[scope] = (digest, origin, entry.toolbox_proof)
++            if len(_handoffs) > 256:
++                _handoffs.popitem(last=False)
++
++    def recover_prepared_row(self, entry, row):
++        self._restore_miss = entry.session_id
++        with _handoff_lock:
++            scope = _scope(entry.session_id)
++            saved = _handoffs.get(scope)
++            if saved and saved[0]:
++                # Consume exactly once, retaining revocation through adoption.
++                _handoffs[scope] = (None, saved[1], None)
++        if not saved or not saved[0] or not saved[1].active:
++            return None
++        try:
++            if not hmac.compare_digest(saved[0], _row_mac(row)):
++                return None
++        except (TypeError, ValueError, RecursionError):
++            return None
++        # Restore can precede the first response. Check the receiving route
++        # once confirmed, then again at take and immediately before adoption.
++        stamp = self._route_stamp()
++        if stamp and stamp != saved[1].stamp:
++            return None
++        self._restore_miss = None
++        proof = SimpleNamespace(scope=scope, source=saved[1])
++        return replace(entry, origin_proof=proof, toolbox_proof=saved[2])
 +
 +    def observe_main_response(self, rid):
 +        if self.provider not in ('custom', 'magpie', 'custom:magpie'):
@@ -687,10 +775,11 @@ index 00000000..38e933fd
 +        attempt = (getattr(self, '_active_compression_telemetry', None) or {}).get('attempt_id')
 +        state = getattr(self, 'prepared_compaction', None)
 +        reason = getattr(state, 'toolbox_miss', None) if state is not None else 'disabled'
++        if reason == 'none' and getattr(self, '_restore_miss', None) == self._session_id:
++            reason = 'binding'
++        self._restore_miss = None
 +        self._toolbox_miss = (attempt, reason if candidate is None else 'binding')
-+        # Saved summaries do not carry the main account binding across agents.
-+        if (candidate is None or not binding.active or getattr(candidate, 'restored', False)
-+                or not self._valid_origin(candidate)):
++        if candidate is None or not binding.active or not self._valid_origin(candidate):
 +            return None
 +        self._splice_tag = (id(candidate), binding)
 +        return candidate
@@ -724,6 +813,14 @@ index 00000000..38e933fd
 +        # maybe_prepare calls this before shallow-copying the worker. Keep the
 +        # revocation flag shared with it even after hand_over moves the state.
 +        stamp = self._route_stamp()
++        sid = getattr(self, '_session_id', None) or getattr(agent, 'session_id', None)
++        if stamp and sid:
++            with _handoff_lock:
++                scope = _scope(sid)
++                saved = _handoffs.get(scope)
++                if saved and saved[1].stamp != stamp:
++                    saved[1].active = False
++                    del _handoffs[scope]
 +        proof = self.prepared_origin_proof
 +        if proof is None or not proof.active or proof.stamp != stamp:
 +            if proof is not None:
