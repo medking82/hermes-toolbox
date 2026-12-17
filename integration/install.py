@@ -72,7 +72,46 @@ def locked(root):
         os.close(fd)
 
 
-def run(action, source, home, workspace=None, source_runtime=False):
+LEGACY = ('plugins/same-account-compression', 'plugins/compression-panel', 'plugins/direct-team',
+          'desktop-plugins/compression-panel', 'desktop-plugins/direct-team',
+          'desktop-plugins/neo-next-prompt', 'desktop-plugins/chat-reading-width',
+          'desktop-plugins/typing-guard')
+
+
+def legacy_plan(home, state, meta, action, archive):
+    require(not archive or action in ('check', 'apply'), 'archive only with check or apply')
+    standalone = path_at(home, 'desktop-plugins/hermes-toolbox')
+    if standalone.exists():
+        # Electron mirrors unified packages on startup and prunes them on uninstall.
+        raw = read(path_at(standalone, '.hermes-package.json'))
+        marker = json.loads(raw) if raw else None
+        source = path_at(home, 'plugins/hermes-toolbox/desktop')
+        require(meta and isinstance(marker, dict) and marker.get('package') == 'hermes-toolbox'
+                and marker.get('source') == str(source) and not marker.get('linked')
+                and read(path_at(standalone, 'plugin.js')) == read(path_at(source, 'plugin.js')),
+                'separate or modified Desktop Toolbox already present')
+    names = meta.get('archived', [])
+    require(isinstance(names, list) and all(n in LEGACY for n in names), 'invalid archive list')
+    moves = []
+    for name in LEGACY:
+        live = path_at(home, name)
+        saved = path_at(state, 'legacy/' + name)
+        if name in names:
+            require(saved.is_dir() != live.is_dir() and not (saved.exists() and live.exists()),
+                    'missing or conflicting legacy archive: ' + name)
+            if not saved.exists():
+                require(action == 'rollback' and meta['phase'] in ('applying', 'restoring'),
+                        'legacy component reappeared: ' + name)
+            elif action == 'rollback':
+                moves.append((saved, live))
+        elif live.exists():
+            require(not meta and archive and live.is_dir(), 'legacy component: ' + name)
+            require(live.stat().st_dev == home.stat().st_dev, 'legacy directory on another volume')
+            moves.append((live, saved))
+    return moves
+
+
+def run(action, source, home, workspace=None, source_runtime=False, archive_legacy=False):
     raw = (HERE / 'manifest.json').read_bytes()
     require(digest(raw) == MANIFEST_SHA, 'manifest mismatch')
     manifest = json.loads(raw)
@@ -99,6 +138,7 @@ def run(action, source, home, workspace=None, source_runtime=False):
             require(not state.exists(), 'unfinished backup: inspect before retry')
             require(not plugin.exists(), 'existing Toolbox: use a clean profile or remove the previous version first')
             require(action in ('check', 'apply'), 'no recorded installation')
+        moves = legacy_plan(home, state, meta, action, archive_legacy)
         rows = []
         stamp = 'apps/desktop/dist/hermes-build.json'
         stamp_hash = meta.get('stamp_hash')
@@ -149,12 +189,19 @@ def run(action, source, home, workspace=None, source_runtime=False):
                 if old is not None and not backup.exists():
                     replace(backup, old, 0o600)
                 require(digest(read(backup)) == digest(old), 'backup verification failed')
-            meta = dict(identity=identity, phase='applying', modes=modes, stamp_hash=stamp_hash)
+            meta = dict(identity=identity, phase='applying', modes=modes, stamp_hash=stamp_hash,
+                        archived=[str(src.relative_to(home)) for src, _ in moves])
         else:
             meta['phase'] = 'restoring'
         replace(receipt, json.dumps(meta).encode(), 0o600)
         touched = []
+        moved = []
         try:
+            for src, dst in moves:
+                dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                require(not os.path.lexists(dst), 'legacy destination occupied')
+                src.rename(dst)
+                moved.append((src, dst))
             for i, (target, current, old, new, backup) in enumerate(rows):
                 data = old if action == 'rollback' else new
                 require(read(target) == current, f'concurrent edit: {target}')
@@ -166,8 +213,15 @@ def run(action, source, home, workspace=None, source_runtime=False):
             for target, original, expected, mode in reversed(touched):
                 if read(target) == expected:
                     replace(target, original, mode)
+            for src, dst in reversed(moved):
+                if not os.path.lexists(src):
+                    dst.rename(src)
             raise
         if action == 'rollback':
+            for name in ('legacy/plugins', 'legacy/desktop-plugins', 'legacy'):
+                directory = state / name
+                if directory.is_dir():
+                    directory.rmdir()
             for directory in (plugin / 'desktop', plugin):
                 if directory.is_dir():
                     try:
@@ -189,6 +243,7 @@ def run(action, source, home, workspace=None, source_runtime=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['check', 'apply', 'verify', 'rollback'])
+    parser.add_argument('--archive-legacy', action='store_true', help='move known legacy plugin directories into the rollback backup')
     layout = parser.add_mutually_exclusive_group(required=True)
     layout.add_argument('--workspace', type=Path)
     layout.add_argument('--source-runtime', action='store_true')

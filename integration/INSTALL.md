@@ -8,10 +8,12 @@
 
 可选的本地 Magpie 分组默认关闭。只在对应进程显式设置 `HERMES_TOOLBOX_FAST_GROUP` 或 `HERMES_TOOLBOX_CLAUDE_GROUP`，值为本机已配置的完整 `group/<id>`。前者仍检查 Codex 成员白名单，后者仍要求回环地址、唯一的 Claude 订阅回执及禁用额外用量。安装器不设置这些变量。
 
+默认拒绝与旧插件共存。仅在停机的测试副本中，先核对要归档的插件目录，再用 `toolbox check --archive-legacy` 和 `toolbox apply --archive-legacy` 替代普通检查与安装。归档包括后端的 same-account-compression、compression-panel、direct-team 和桌面的 compression-panel、direct-team、neo-next-prompt、chat-reading-width、typing-guard。目录原样移到该配置的 `.toolbox-overlay-v1/legacy`，回滚时原路恢复；遇同名冲突则停止。不会迁移授权、编辑配置、启用插件或更改会话数据。Desktop 自行维护的同源副本由 Desktop 在重启时同步和清理。
+
 在解压后的 bundle 目录执行：
 
 ```sh
-toolbox() { python3 -I -B install.py "$1" --source "${SOURCE:?}" --workspace "${WORKSPACE:?}" --home "${PROFILE:?}"; }
+toolbox() { python3 -I -B install.py "$@" --source "${SOURCE:?}" --workspace "${WORKSPACE:?}" --home "${PROFILE:?}"; }
 toolbox check && toolbox apply && toolbox verify
 ```
 

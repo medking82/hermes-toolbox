@@ -32,13 +32,17 @@ REVIEW = ('Choose the most useful independent check for the given task category.
 
 
 LOCAL_WORK = re.compile(r'(?i)\b(?:offline|local only|locally only|keep (?:it|this) local|confidential|internal only|do not share)\b|保密|机密|機密|外传|外傳|外发|外發|本地(?!化)|本機|本机|离线|離線|社外秘|비공개')
+NO_SHARE = re.compile(
+    r"(?i)\b(?:never|do not|don['’]t|avoid|without|no)\s+(?:ever\s+)?"
+    r"(?:shar(?:e|ing)|send(?:ing)?|forward(?:ing)?|disclos(?:e|ing)|external (?:calls?|requests?|sharing))\b"
+    r"|仅限内部|僅限內部|(?:禁止|不要|不得|勿|別|别)(?:共享|分享|上传|上傳|对外|對外)")
 
 def restricted_text(text):
     if not isinstance(text,str):
         return text is not None
-    normalized=re.sub(r'[\u200b-\u200f\u2060\ufeff]','',text)
+    normalized=re.sub(r'[\u200b-\u200f\u2060\ufeff]','',unicodedata.normalize('NFKC',text))
     normalized=re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])','',normalized)
-    return bool(NO_TEAM.search(normalized) or LOCAL_WORK.search(normalized))
+    return bool(NO_TEAM.search(normalized) or LOCAL_WORK.search(normalized) or NO_SHARE.search(normalized))
 
 def category(text):
     if not isinstance(text,str) or len(text)>4000 or LOCAL_ONLY.search(text) or NO_TEAM.search(text) or PRIVATE.search(text):
@@ -203,7 +207,7 @@ UNSAFE = re.compile(
     r'\b(?:approve|authorize|confirm|pay|buy|delete|drop|publish|deploy|push|send|merge|ignore|sudo|restart|wipe|truncate|erase|purge|reset|destroy|overwrite|remove|rm)\b')
 # Match the whole request, never a trusted prefix followed by arbitrary actions.
 REQUEST = re.compile(
-    r'(?i)继续|繼續|continue|(?:先|再|请|請)?(?:查|看|检查|檢查|验证|驗證|分析|解释|說明|说明)(?:一下)?'
+    r'(?i)(?:先|再|请|請)?(?:查|看|检查|檢查|验证|驗證|分析|解释|說明|说明)(?:一下)?'
     r'(?:构建日志|建置日誌|日志|日誌|原因|测试结果|測試結果|改动|變更|PR\s*审查进度|PR\s*审核进度|PR\s*進度|PR\s*进度)?|'
     r'跑(?:一下)?(?:回归测试|回歸測試)|(?:check|inspect|review|show|verify|explain) (?:the )?(?:build |test |regression |PR )?(?:logs?|results?|status|diff|changes|failure)|'
     r'(?:ログ|テスト結果)を(?:確認して|調べて)|(?:로그를|결과를) 확인해 주세요')

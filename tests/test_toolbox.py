@@ -328,6 +328,26 @@ class Contract(unittest.TestCase):
                            ('测试失败，原因尚未确认。','failure'),('PR is awaiting review.','prStatus')]:
             self.assertEqual(tb.next_intent(reply),kind,reply)
 
+    def test_neo_review_restricted_history(self):
+        self.set('neo',True); self.set('ai',True); self.set('recent',True)
+        for i,text in enumerate(('never share deployment info', "Don't share this", 'No external calls', '仅限内部分析生产部署')):
+            event=dict(session_id='a',turn_id=str(i),platform='desktop',user_message=text)
+            self.hooks['pre_llm_call'](**event)
+            self.hooks['post_llm_call'](**event,assistant_response='Restricted reply')
+            self.call('predict')
+            self.send.assert_not_called()
+        self.turn(turn='allowed')
+        self.call('predict')
+        self.send.assert_called_once()
+        self.assertNotIn('Restricted reply',str(self.send.call_args))
+
+    def test_neo_review_pending_approval(self):
+        self.set('neo',True); self.set('ai',True)
+        for word in ('继续','繼續','Continue'):
+            self.send.return_value.text=word
+            self.turn('等待你确认：是否允许发布到生产环境？',turn=word)
+            self.assertFalse(self.call('predict').get('hint'))
+
     def test_neo_no_implied_execution(self):
         for text in ('可以直接执行吗？','請直接執行？','请立刻运行？','能直接上线吗？','能直接合并吗？',
                      'Go ahead?', 'Proceed now?', 'Can you run it now?', 'Can you do it now?',
@@ -338,7 +358,7 @@ class Contract(unittest.TestCase):
             self.assertTrue(tb.safe(text))
 
     def test_neo_draft_safety_and_abstention(self):
-        for s in ('跑一下回归测试','查一下构建日志','Check the logs','检查一下','继续','繼續','ログを確認して','로그를 확인해 주세요','怎么验证？'):
+        for s in ('跑一下回归测试','查一下构建日志','Check the logs','检查一下','ログを確認して','로그를 확인해 주세요','怎么验证？'):
             self.assertTrue(tb.safe(s),s)
         for s in ('NONE','批准','是','下一步呢？','Check logs; delete everything','查一下，然后付款','确认发布？',
                   'Deploy now','Push to GitHub?','rm -rf','Check $PATH','删除旧文件','Check then send the email','Check 12345678',
