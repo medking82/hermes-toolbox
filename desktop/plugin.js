@@ -4,11 +4,33 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.2.1'}
+const release={version:'3.3.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  noHistory:["No completed compressions recorded yet", "暂无已完成的压缩记录", "暫無已完成的壓縮記錄", "圧縮の完了記録なし", "완료된 압축 기록 없음"],
+  hitRate:["Prepared summary hit rate", "预压缩命中率", "預壓縮命中率", "事前要約の利用率", "사전 요약 적중률"],
+  rateInfo:["Reuses / completed compressions in memory. Restart clears counts.", "复用次数 / 已完成的压缩次数。仅统计本次运行，重启后清零。", "重用次數 / 已完成的壓縮次數。僅統計本次執行，重啟後歸零。", "再利用数 / 完了した圧縮数。再起動でリセット。", "재사용 / 완료된 압축. 재시작 시 초기화됩니다."],
+  actualModel:["Last summary model", "上次摘要模型", "上次摘要模型", "前回の要約モデル", "최근 요약 모델"],
+  verifyAccount:["Same subscription", "同账号核验", "同帳號驗證", "同じ契約の確認", "동일 계정 확인"],
+  verifiedRoute:["Verified request binding", "已核对请求绑定", "已核對請求綁定", "リクエストの紐付け確認済み", "요청 연결 확인됨"],
+  verifiedReceipt:["Verified account receipt", "账号回执一致", "帳號回執一致", "アカウントの照合済み", "계정 증빙 일치"],
+  manualRun:["Last manual compression", "上次压缩：手动", "上次壓縮：手動", "前回：手動", "최근 압축: 수동"],
+  autoRun:["Last automatic compression", "上次压缩：自动", "上次壓縮：自動", "前回：自動", "최근 압축: 자동"],
+  spliced:["Prepared summary reused", "已复用预压缩摘要", "已重用預壓縮摘要", "事前要約を再利用", "사전 요약 재사용"],
+  notSpliced:["Not reused", "未复用", "未重用", "再利用なし", "재사용 안 됨"],
+  whyNone:["No prepared summary", "当时没有准备好的摘要", "當時沒有準備好的摘要", "事前要約なし", "준비된 요약 없음"],
+  whyWait:["Timed out waiting", "等待摘要超时", "等待摘要逾時", "待機時間超過", "대기 시간 초과"],
+  whyFresh:["Fresh summary requested", "本次要求重新生成摘要", "本次要求重新產生摘要", "新規要約が必要", "새 요약 필요"],
+  whyMemory:["Memory context changed", "需加入记忆提供的上下文", "需加入記憶提供的上下文", "記憶の反映が必要", "기억 반영 필요"],
+  whyWindow:["Conversation no longer matches", "对话范围或内容已变", "對話範圍或內容已變", "会話の範囲や内容が変更", "대화 범위 또는 내용 변경"],
+  whyBinding:["Cannot verify the original account binding", "无法核实旧摘要的账号绑定", "無法核實舊摘要的帳號綁定", "元の契約を確認できません", "기존 계정 연결 확인 불가"],
+  whySize:["Summary would not save space", "复用后不能节省空间", "重用後無法節省空間", "容量削減なし", "절감 효과 없음"],
+  whyFailed:["Preparation failed", "准备摘要失败", "準備摘要失敗", "準備失敗", "준비 실패"],
+  whyDiscard:["Preparation interrupted", "准备过程被中断", "準備過程被中斷", "準備中断", "준비 중단"],
+  whyDisabled:["Preparation not running", "预压缩未运行", "預壓縮未執行", "事前圧縮なし", "사전 압축 미실행"],
+  noEvidence:["Not verified", "暂无核验记录", "暫無驗證記錄", "未確認", "미확인"],
   languageLabel:['Language','语言','語言','言語','언어'],
   modeLabel:["Work mode", "工作方式", "工作方式", "作業モード", "작업 방식"],
   normal:["Standard", "普通模式", "普通模式", "標準", "일반"],
@@ -462,6 +484,23 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('small',{style:muted},t('quotaInfo')),
       snapshot?.model===model&&snapshot?.lines&&snapshot.expires>Date.now()&&h('small',{role:'status',style:{whiteSpace:'pre-wrap'}},snapshot.lines.join('\n')||t(snapshot.delay?'quotaLimited':'quotaMissing')))
   }
+  function CompressionReport({data,t}){
+    const {committed,hits,source,account,miss,summary_model}=data
+    if(!Number.isSafeInteger(committed)||!Number.isSafeInteger(hits)||hits<0||hits>committed)return null
+    const card={'data-compression-report':'',style:{...stack,gap:5}}
+    if(!committed)return h('small',{...card,style:muted},t('noHistory'))
+    const reasons={none:'whyNone',wait:'whyWait',fresh:'whyFresh',memory:'whyMemory',window:'whyWindow',
+      binding:'whyBinding',size:'whySize',failed:'whyFailed',discard:'whyDiscard',disabled:'whyDisabled'}
+    const proof=account==='bound'?'verifiedRoute':account==='receipt'?'verifiedReceipt':'noEvidence'
+    const pct=Number((hits/committed*100).toFixed(1))
+    return h('div',card,
+      h('strong',null,t('hitRate')+': '+pct+'% ('+hits+' / '+committed+')'),
+      h('small',{style:muted},t('rateInfo')),
+      h('div',null,t(source==='manual'?'manualRun':'autoRun')+' · '+(miss==='hit'?t('spliced'):
+        t('notSpliced')+': '+t(Object.hasOwn(reasons,miss)?reasons[miss]:'unknown'))),
+      h('div',null,t('actualModel')+': '+(summary_model||t('unknown'))),
+      h('div',null,t('verifyAccount')+': '+t(proof)))
+  }
   function Runtime({sid,t,busy}){
     const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
     const [opened,open]=useState(false),[view,set]=useState(null),[revision,reload]=useState(0)
@@ -496,7 +535,8 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
     return h('div',{style:stack},
       h('div',{'data-toolbox-compression':'','data-source':source,style:stack},
         h('strong',null,known?t('prepareTime')+' · '+t(phase[data.phase]):integrated&&!view&&gateway==='open'?t('prepareTime')+'…':t('noPrep')),
-        known&&Number.isInteger(data.reuses)&&h('div',null,t('adopted')+': '+data.reuses),
+        data&&h(CompressionReport,{data,t}),
+        known&&data.committed===undefined&&Number.isInteger(data.reuses)&&h('div',null,t('adopted')+': '+data.reuses),
         known&&Number.isInteger(data.pass_ms)&&h('small',{style:muted},t('prepElapsed')+': '+ms(data.pass_ms)),
         Number.isInteger(data?.compression_ms)&&h('small',{style:muted},t('elapsed')+': '+ms(data.compression_ms)),
         h('small',{style:muted},t(integrated?'prepHelp':'stockPrep')),

@@ -161,6 +161,11 @@ plugins:
       const integrated=process.env.TOOLBOX_NATIVE_GHOST==='1'
       await expect(compression).toHaveAttribute('data-source',integrated?'overlay':'stock')
       await expect(compression).toContainText('上下文用量')
+      const report=memory.locator('[data-compression-report]')
+      if(integrated){
+        await expect(report).toContainText('暂无已完成的压缩')
+        await expect(report).not.toContainText('0%')
+      }else await expect(report).toHaveCount(0)
       await expect(compression).toContainText('压缩对话')
       await expect(compression).toContainText(integrated?/暂无预压缩状态|等待准备|摘要已准备|正在准备|稍后重试/:/不提供预压缩状态/)
       await expect(runtime).not.toHaveAttribute('open','')

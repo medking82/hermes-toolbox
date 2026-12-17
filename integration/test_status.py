@@ -54,6 +54,8 @@ class Contract(unittest.TestCase):
         contract = CANONICAL_METHODS['session.toolbox_status']
         self.assertFalse(canonical_param_problems(contract, {'session_id':'s'}))
         self.assertTrue(canonical_param_problems(contract, {'session_id':'s','foreign':True}))
+        from tui_gateway.contracts.canonical import ToolboxStatus
+        ToolboxStatus.model_validate(self.read())
         check_result(contract, self.read())
 
     def test_read_gate(self):
@@ -99,6 +101,74 @@ class Contract(unittest.TestCase):
         state.toolbox_pass_ms = 51
         data = self.read()
         self.assertEqual((data['phase'], data['reuses'], data['pass_ms']), ('ready', 2, 51))
+
+    def test_auto_commit_path(self):
+        from agent.conversation_compression_telemetry import _emit_compression_attempt_telemetry as emit
+        from hermes_constants import get_hermes_home
+        self.home = get_hermes_home()
+        self.a.session_id = 'auto-probe'
+        self.a._compression_attempt_id = 'auto-1'
+        c = self.a.context_compressor
+        c._last_compression_telemetry = dict(attempt_id='auto-1',method='llm_summary')
+        c._toolbox_receipt = ('auto-1','gpt-6-luna','bound')
+        c._toolbox_miss = ('auto-1','none')
+        for status,count in [('refused',0),('committed',1),('committed',1)]:
+            emit(self.a,started_at=time.monotonic(),commit_status=status,split_status='none')
+            self.assertEqual(self.read()['committed'],count)
+        out = self.read()
+        self.assertEqual((out['source'],out['account'],out['summary_model'],out['miss']),
+                         ('auto','bound','gpt-6-luna','none'))
+
+    def test_manual_commit_path(self):
+        from gateway.session_mutation_compress import finish_compress_engine
+        from hermes_constants import get_hermes_home
+        self.home = get_hermes_home()
+        c = self.a.context_compressor
+        c._toolbox_receipt = ('manual-1','claude/claude-haiku-5-5','receipt')
+        event = dict(attempt_id='manual-1',method='llm_summary',prepared_summary=True)
+        pending = dict(engine_owner=NS(context_compressor=c,toolbox_event=event,owned=False))
+        auth = NS(profile_id=self.home)
+        done = dict(previous_target_session_id='before',target_session_id='after')
+        with patch('agent.conversation_compression._notify_context_engine_compression_complete'):
+            asyncio.run(finish_compress_engine(auth,pending,None))
+            self.assertEqual(snapshot(None,self.home,'after')['committed'],0)
+            asyncio.run(finish_compress_engine(auth,pending,done))
+        out = snapshot(None,self.home,'after')
+        self.assertEqual((out['source'],out['account'],out['hits']),('manual','receipt',1))
+
+    def test_receipts(self):
+        from gateway.toolbox_status import record_commit
+        c = self.a.context_compressor
+        c._toolbox_receipt = ('one', 'gpt-6.1-terra', 'bound')
+        first = dict(attempt_id='one', method='llm_summary', prepared_summary=True)
+        record_commit(c, first, self.home, 'parent', 'child', 'manual')
+        record_commit(c, first, self.home, 'parent', 'child', 'manual')
+        a = snapshot(None, self.home, 'child')
+        self.assertEqual((a['committed'],a['hits'],a['summary_model'],a['account']), (1,1,'gpt-6.1-terra','bound'))
+        authority = NS(resolve=AsyncMock(), agent=lambda ref: None, profile_id=self.home,
+                       physical_target=lambda ref: 'child')
+        actual = asyncio.run(AuthorityConnection.toolbox_status(NS(authority=authority, actor=object()),
+                             NS(session_id='logical'), {}))
+        self.assertEqual(actual, a)
+        self.assertEqual(snapshot(None, '/other', 'child')['committed'],0)
+        self.assertEqual(snapshot(None, self.home, 'unrelated')['committed'],0)
+        second = dict(attempt_id='two', method='llm_summary', aux_model='synthetic-private-value')
+        c._toolbox_miss = ('two','wait_timeout')
+        record_commit(c, second, self.home, 'child', 'child', 'auto')
+        b = snapshot(None, self.home, 'child')
+        self.assertEqual((b['committed'],b['hits'],b['miss'],b['account'],b['summary_model']), (2,1,'wait','unknown',None))
+        self.assertNotIn('synthetic-private-value',json.dumps(b))
+
+    def test_untrusted_receipt(self):
+        from gateway.toolbox_status import record_commit
+        c = self.a.context_compressor
+        c._toolbox_receipt = ('third', 'synthetic-private-value', 'bound')
+        c._toolbox_miss = ('third', 'synthetic-private-value')
+        record_commit(c,dict(attempt_id='third',method='llm_summary'),self.home,'safe','safe','manual')
+        out=snapshot(None,self.home,'safe')
+        self.assertIsNone(out['summary_model'])
+        self.assertEqual(out['miss'],'unknown')
+        self.assertNotIn('synthetic-private-value',json.dumps(out))
 
     def test_budget(self):
         try:
