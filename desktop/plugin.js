@@ -4,11 +4,22 @@ const overlay=!!sdk.CHAT_OVERLAY_AREA && typeof sdk.useChatOverlay==='function'
 import { createElement as h, useEffect, useState, useRef } from 'react'
 
 const id='hermes-toolbox'
-const release={version:'3.0.0'}
+const release={version:'3.1.0'}
 const {version}=release
 const locales=['en','zh','zh-hant','ja','ko']
 const names=['English','简体中文','繁體中文','日本語','한국어']
 const labels={
+  runtime:['Session activity','会话运行状态','工作階段狀態','セッション状態','세션 상태'],
+  needPatch:['Requires the 3.1 integration patch','需要 3.1 集成补丁','需要 3.1 整合修補程式','3.1 統合パッチが必要です','3.1 통합 패치 필요'],
+  effort:['Session reasoning','本会话推理','本次推理','推論設定','세션 추론'],
+  remaining:['Remaining','剩余时间','剩餘時間','残り時間','남은 시간'],
+  workersLive:['Active workers','运行中的委派','執行中的委派','実行中の委任','실행 중인 작업'],
+  prepareTime:['Preparation','预压缩','預壓縮','事前圧縮','사전 압축'],
+  adopted:['Committed reuses','已提交的复用次数','已提交的重用次數','再利用回数','재사용 횟수'],
+  elapsed:['Last compression','上次压缩耗时','上次壓縮耗時','前回の圧縮時間','최근 압축 시간'],
+  phaseIdle:['Idle','空闲','閒置','待機中','대기'],phaseReady:['Ready','就绪','就緒','準備完了','준비됨'],
+  phaseRunning:['Running','进行中','進行中','実行中','실행 중'],phaseCooldown:['Cooldown','冷却中','冷卻中','待機時間','재시도 대기'],
+  unavailable:['Unavailable','暂不可用','暫不可用','利用不可','사용 불가'],
   readingWidth:['Chat width','对话宽度','對話寬度','チャット幅','대화 너비'],
   wrapDiff:['Wrap compact diffs','差异自动换行','差異自動換行','差分の折り返し','변경 내용 줄바꿈'],
   manualCache:['Reuse identical manual requests','复用相同的手动咨询','重用相同的手動諮詢','同じ手動相談を再利用','동일한 수동 자문 재사용'],
@@ -398,6 +409,45 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h('small',{style:muted},t('quotaInfo')),
       snapshot?.model===model&&snapshot?.lines&&snapshot.expires>Date.now()&&h('small',{role:'status',style:{whiteSpace:'pre-wrap'}},snapshot.lines.join('\n')||t(snapshot.delay?'quotaLimited':'quotaMissing')))
   }
+  function Runtime({sid,t,busy}){
+    const model=useValue(host.state.model),gateway=useValue(host.state.gateway)
+    const [opened,open]=useState(false),[view,set]=useState(null),[revision,reload]=useState(0)
+    const integrated=typeof sdk.publishComposerGhost==='function'
+    useEffect(()=>{
+      set(null)
+      if(!opened||!integrated||gateway!=='open'||!current(sid))return
+      let active=true,timer
+      async function refreshStatus(){
+        let data
+        try{data=await host.request('session.toolbox_status',{session_id:sid},4000)}catch{}
+        if(!active||!current(sid)||host.state.model.get()!==model)return
+        set({model,data:data?.protocol===1?data:null})
+        if(data?.protocol===1)timer=setTimeout(refreshStatus,busy?1000:5000)
+      }
+      refreshStatus()
+      return ()=>{active=false;clearTimeout(timer)}
+    },[sid,model,gateway,busy,opened,revision])
+    const data=view?.model===model&&current(sid)?view?.data:null
+    async function choose(value){
+      if(!data?.levels.includes(value)||!current(sid)||host.state.busy.get()||host.state.model.get()!==model)return
+      open(false)
+      try{
+        await host.request('config.set',{session_id:sid,key:'reasoning',scope:'session',value},10000)
+      }catch{host.notify({kind:'error',message:t('unavailable')})}
+      if(current(sid)){reload(n=>n+1);open(true)}
+    }
+    const ms=n=>Number.isInteger(n)?n+' ms':'—'
+    const phase={idle:'phaseIdle',ready:'phaseReady',running:'phaseRunning',cooldown:'phaseCooldown'}
+    return h('details',{'data-toolbox-runtime':'','data-source':!integrated?'stock':data?'overlay':'unknown',open:opened,onToggle:e=>open(e.currentTarget.open)},
+      h('summary',{style:{cursor:'pointer'}},t('runtime')),
+      !integrated?t('needPatch'):!data?view?t('unavailable'):'…':h('div',{style:stack},
+        h('label',null,t('effort')+' · ',data.levels.length?h('select',{style:menu,disabled:busy,value:data.levels.includes(data.effort)?data.effort:'',onChange:e=>choose(e.target.value)},
+          h('option',{value:'',disabled:true},'—'),data.levels.map(v=>h('option',{key:v,value:v},v==='persistent'?'Persistent':v))):data.effort||'—'),
+        busy&&Number.isInteger(data.remaining)&&h('div',null,t('remaining')+': '+data.remaining+' s'),
+        h('div',null,t('workersLive')+': '+data.workers.length,...data.workers.map(w=>h('small',{key:w.id},' · '+w.id+' '+w.state))),
+        h('div',null,t('prepareTime')+': '+t(phase[data.phase]||'unavailable')+' · '+ms(data.pass_ms)),
+        h('div',null,t('adopted')+': '+data.reuses+' · '+t('elapsed')+': '+ms(data.compression_ms))))
+  }
   function Panel(){
     const [diagnose,setDiagnose]=useState(false)
     const [box,t]=useBox(),{sid,cfg,saving,error,notice}=box
@@ -419,6 +469,7 @@ export default {id,name:'Hermes Toolbox',version,register(ctx){
       h(ToggleRow,{wide:true,label:t('wrapDiff'),checked:wrap,onChange:v=>{wrap=v;ctx.storage.set('wrapDiff',v);update({})}}),
       !cfg ? h('button',{onClick:refresh,style:control},error?t('error'):t('connect')) : h('div',{style:stack},
         h('small',{style:muted},t('session')),h(Quota,{sid,t,key:sid}),
+        h(Runtime,{sid,t,busy,key:'runtime-'+sid}),
         typeof cfg.strict==='boolean'&&toggle('strict','strictInfo'),toggle('neo','intro'),cfg.neo && h('div',{style:stack},
           typeof cfg.ghost==='boolean' && toggle('ghost','ghostInfo'),
           !cfg.strict&&toggle('ai','consent'),cfg.ai && h('div',{style:stack},typeof cfg.recent==='boolean' && toggle('recent','sharing'),

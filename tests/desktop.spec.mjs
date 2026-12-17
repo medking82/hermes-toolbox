@@ -48,6 +48,7 @@ plugins:
         export default {id:'theme-probe',name:'Theme probe',register(ctx){ctx.register({id:'probe',area:COMPOSER_AREAS.actions,render:Probe})}}`)
     }
     const env = {HOME:root, HERMES_HOME:base, HERMES_DESKTOP_USER_DATA_DIR:path.join(root,'data'),
+      HERMES_DISABLE_LAZY_INSTALLS:'1',
       OPENAI_API_KEY:crypto.randomUUID(),
       HERMES_DESKTOP_PYTHON:process.env.HERMES_DESKTOP_PYTHON, HERMES_DESKTOP_IGNORE_EXISTING:'1', HERMES_DESKTOP_ISOLATED_BACKEND:'1',
       HERMES_DESKTOP_HERMES_ROOT:path.resolve(desktop,'../..'), HERMES_DESKTOP_APP_NAME:`HermesE2E-${Date.now()}`,
@@ -136,6 +137,12 @@ plugins:
       await width.selectOption('default');expect(await reading()).toBe(original)
       const quota=page.getByRole('button',{name:'查询本次会话额度'})
       await expect(quota).toBeVisible()
+      const runtime=page.locator('[data-toolbox-runtime]')
+      await runtime.locator('summary').click()
+      await expect(runtime).toHaveAttribute('data-source',process.env.TOOLBOX_NATIVE_GHOST==='1'?'overlay':'stock')
+      await expect(runtime.getByRole('combobox')).toHaveCount(0)
+      if(proof)await page.screenshot({path:path.join(proof,'runtime.png')})
+      await runtime.locator('summary').click()
       // Disposable offline profile: no provider windows or usable account.
       await quota.click();await expect(page.getByText('暂无可显示的额度窗口',{exact:true})).toBeVisible({timeout:27000})
       await expect(quota).toBeDisabled({timeout:1000})
@@ -279,7 +286,7 @@ plugins:
       await expect(doctor).toContainText('前后端版本一致')
       await expect(doctor).toContainText('输入活动接口可用')
       const expectedHost=process.env.TOOLBOX_EXPECT_HERMES || '1.0.5'
-      assert.ok(['1.0.4','1.0.5'].includes(expectedHost))
+      assert.ok(['1.0.4','1.0.5','1.0.6'].includes(expectedHost))
       await expect(doctor).toContainText(new RegExp(`Hermes v?${expectedHost.replaceAll('.','\\.')}(?![.0-9])`))
       await doctor.getByRole('button',{name:'重新检查'}).click()
       await expect(doctor).toContainText('前后端版本一致')

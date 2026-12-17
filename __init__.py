@@ -16,7 +16,7 @@ import unicodedata
 
 DEFAULTS = dict(neo=False, ai=False, recent=False, advisor=False, manualCache=False, delegate=False, auto=False, budget=512, reuse=True,
                 consult=False, advisorRoute='default', roles=False, workerLimit=-1, brief=False, ghost=False, adaptive=False, incident=False, checkCache=False, scopes=False, strict=False, moa=False)
-VERSION = '3.0.0'
+VERSION = '3.1.0'
 LIMITS = (-1,0,1,2,4,8)
 ROUTES = {'default':'toolbox_advisor', 'alternate':'toolbox_advisor_alt'}
 LOCAL_ONLY = re.compile(r'(?i)\b(?:local(?:ly)?|offline|private|never|no|without|don.t|do not|skip|avoid)\b|保密|机密|機密|內部|内部|外传|外傳|外发|外發|严禁|嚴禁|confidential|internal.only|keep.{0,16}between.us|社外秘|機密|비공개|本地|本機|本机|离线|離線|不|勿|禁止|别|別|拒绝|ローカル|禁止|しない|不要|로컬|금지|하지 마')
@@ -216,8 +216,12 @@ def safe(text):
     if PRIVATE.search(value) or UNSAFE.search(value) or UNSAFE.search(value.replace(' ','')):
         return False
     if value.endswith('?'):
-        return (value.count('?')==1 and not re.fullmatch(r'(?i)下一步呢?\?|what[’\x27]s next\?',value)
-                and not re.search(r'(?i)\b(?:then|execute|and run)\b|然后|然後|接着|接著|再执行|再執行',value))
+        # A question mark alone cannot distinguish a diagnostic from consent.
+        return re.fullmatch(
+            r'(?i)(?:how (?:can|do) I reproduce (?:this|the failure)|what failed|'
+            r'which tests? failed|what (?:changed|caused this)|how (?:can|do) I verify this|'
+            r'(?:怎么|怎麼|如何)(?:验证|驗證|复现|重現|排查)|哪里出错了|哪裡出錯了|'
+            r'どう確認しますか|어떻게 확인하나요)\?',value) is not None
     return REQUEST.fullmatch(value.rstrip('.。')) is not None
 
 

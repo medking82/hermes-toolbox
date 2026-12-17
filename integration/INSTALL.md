@@ -1,8 +1,12 @@
-# Hermes Toolbox 3.0.0 · Linux x64 实验性集成补丁
+# Hermes Toolbox 3.1.0 · Linux x64 / macOS arm64 实验性集成补丁
 
-仅用于隔离测试。适配 Linux x86_64、官方 Hermes 1.0.5 Git 提交 e84079c39520fd83a678a41cbeaab2c01dc4c114、匹配的 Desktop 构建及独立 Python workspace。不支持其他构建、旧版覆盖安装或正在使用的环境。不是 Marketplace 自动安装包。
+仅用于停止运行的隔离副本。Linux x64 或 macOS arm64，每包只支持一个版本及匹配的 Desktop 构建：1.0.5 (`e84079c39520fd83a678a41cbeaab2c01dc4c114`) 或 1.0.6 (`bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`)。先回滚旧包再升级。Marketplace 不会安装补丁。
 
 先核对压缩包 SHA-256。只在停止运行的独立副本上执行，不要用 sudo。源码和 workspace 的变更会影响共享它们的所有配置，不能仅靠新建 profile 隔离。安装器不会检测运行中的会话。使用 Python 3.11+ 和 Git，将 SOURCE、WORKSPACE、PROFILE 预设为各自的真实绝对目录，PROFILE 是空测试目录。不需要安装自用插件。
+
+确认 Python 实际加载路径。只有在运行时直接从 SOURCE 导入 Hermes 时，才将下方 `--workspace "${WORKSPACE:?}"` 改成 `--source-runtime`，所有操作保持一致。不要对旧环境或无关 workspace 打补丁。macOS 仅适用于匹配的源码构建，不修改签名应用。
+
+可选的本地 Magpie 分组默认关闭。只在对应进程显式设置 `HERMES_TOOLBOX_FAST_GROUP` 或 `HERMES_TOOLBOX_CLAUDE_GROUP`，值为本机已配置的完整 `group/<id>`。前者仍检查 Codex 成员白名单，后者仍要求回环地址、唯一的 Claude 订阅回执及禁用额外用量。安装器不设置这些变量。
 
 在解压后的 bundle 目录执行：
 

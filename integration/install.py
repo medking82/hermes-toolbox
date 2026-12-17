@@ -1,6 +1,6 @@
 """Offline installer for an explicitly selected, stopped Hermes installation."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -72,11 +72,14 @@ def locked(root):
         os.close(fd)
 
 
-def run(action, source, workspace, home):
+def run(action, source, home, workspace=None, source_runtime=False):
     raw = (HERE / 'manifest.json').read_bytes()
     require(digest(raw) == MANIFEST_SHA, 'manifest mismatch')
     manifest = json.loads(raw)
-    roots = {'source': source, 'workspace': workspace, 'profile': home}
+    require(source_runtime == (workspace is None), 'select exactly one runtime layout')
+    roots = {'source': source, 'profile': home}
+    if workspace is not None:
+        roots['workspace'] = workspace
     for key, root in roots.items():
         require(root.is_absolute() and root.resolve() == root and root.is_dir(), f'{key}: use an existing canonical absolute path')
     require(source != workspace and home not in (source, workspace), 'expected separate source, workspace and profile')
@@ -85,9 +88,10 @@ def run(action, source, workspace, home):
     state = path_at(home, '.toolbox-overlay-v1')
     receipt = path_at(state, 'receipt.json')
     plugin = path_at(home, 'plugins/hermes-toolbox')
-    with locked(source), locked(workspace), locked(home):
+    with locked(source), (locked(workspace) if workspace else nullcontext()), locked(home):
         meta: dict = json.loads(read(receipt) or b'{}')
-        require(sys.platform == 'linux' and platform.machine() == 'x86_64', 'Linux x64 only')
+        target = {('linux', 'x86_64'): 'linux-x64', ('darwin', 'arm64'): 'darwin-arm64'}.get((sys.platform, platform.machine()))
+        require(target and target == manifest['target'], 'unsupported platform; no changes')
         identity = dict(bundle=MANIFEST_SHA, roots={k: str(v) for k, v in roots.items()})
         if meta:
             require(meta['identity'] == identity, 'different installation or bundle; use its original rollback')
@@ -104,6 +108,8 @@ def run(action, source, workspace, home):
             stamp_hash = digest(initial)
         require(isinstance(stamp_hash, str) and len(stamp_hash) == 64 and all(c in '0123456789abcdef' for c in stamp_hash), 'invalid stamp')
         for entry in manifest['files']:
+            if source_runtime and entry['root'] == 'workspace':
+                continue
             name = entry['path']
             target = path_at(roots[entry['root']], name)
             new = read(path_at(HERE, 'objects/' + entry['after'])) if entry['after'] else None
@@ -183,7 +189,10 @@ def run(action, source, workspace, home):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['check', 'apply', 'verify', 'rollback'])
-    for key in ('source', 'workspace', 'home'):
+    layout = parser.add_mutually_exclusive_group(required=True)
+    layout.add_argument('--workspace', type=Path)
+    layout.add_argument('--source-runtime', action='store_true')
+    for key in ('source', 'home'):
         parser.add_argument('--' + key, type=Path, required=True)
     try:
         run(**vars(parser.parse_args()))

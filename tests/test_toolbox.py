@@ -328,6 +328,15 @@ class Contract(unittest.TestCase):
                            ('测试失败，原因尚未确认。','failure'),('PR is awaiting review.','prStatus')]:
             self.assertEqual(tb.next_intent(reply),kind,reply)
 
+    def test_neo_no_implied_execution(self):
+        for text in ('可以直接执行吗？','請直接執行？','请立刻运行？','能直接上线吗？','能直接合并吗？',
+                     'Go ahead?', 'Proceed now?', 'Can you run it now?', 'Can you do it now?',
+                     '実行しますか？', '실행할까요?', 'Can you check the logs and proceed?'):
+            with self.subTest(text=text):
+                self.assertFalse(tb.safe(text))
+        for text in ('How can I reproduce the failure?', '怎么验证？', 'What failed?'):
+            self.assertTrue(tb.safe(text))
+
     def test_neo_draft_safety_and_abstention(self):
         for s in ('跑一下回归测试','查一下构建日志','Check the logs','检查一下','继续','繼續','ログを確認して','로그를 확인해 주세요','怎么验证？'):
             self.assertTrue(tb.safe(s),s)

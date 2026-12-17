@@ -1,0 +1,1125 @@
+diff --git a/agent/agent_init.py b/agent/agent_init.py
+index 8220cf0b..c856cd12 100644
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1693,12 +1693,18 @@ def _select_context_engine(_agent_cfg):
+     general plugin system → None (built-in ContextCompressor)."""
+     from agent.safe_worker_policy import safe_worker_enabled
+ 
++    context = _agent_cfg.get('context') if isinstance(_agent_cfg, dict) else None
++    strict = isinstance(context, dict) and context.get('same_account') is True
+     if safe_worker_enabled():
++        if strict:
++            raise RuntimeError('Cannot enforce same-account summaries in a safe worker')
+         return None
+     from plugins.context_engine import BUILTIN_ENGINE, configured_engine, load_context_engine
+ 
+     _engine_name = configured_engine(_agent_cfg)
+     if _engine_name == BUILTIN_ENGINE:
++        if strict:
++            raise RuntimeError('Select a compatible engine before enabling same-account summaries')
+         return None  # built-in (also unset / legacy "default"); don't auto-activate plugins
+     _selected_engine = None
+     _copy_failed = False
+@@ -1731,6 +1737,12 @@ def _select_context_engine(_agent_cfg):
+                     _engine_name, _copy_err,
+                 )
+ 
++    if strict:
++        if (getattr(_selected_engine, 'subscription_summary_policy', None) != 'same-account-v1'
++                or getattr(_selected_engine, 'name', None) != _engine_name):
++            raise RuntimeError('Configured engine unavailable or missing same-account support')
++        from agent.subscription_summary import AccountCompressor
++        return AccountCompressor(_engine_name)
+     if _selected_engine is None and not _copy_failed:
+         _ra().logger.warning(
+             "Context engine '%s' not found — falling back to built-in compressor", _engine_name
+diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
+index 444a6dcb..0dfc79bb 100644
+--- a/agent/client_lifecycle.py
++++ b/agent/client_lifecycle.py
+@@ -516,6 +516,12 @@ class ClientLifecycleMixin:
+         except Exception as exc:
+             logger.debug("%s client abort failed (%s, shared=False) %s error=%s", label, reason, context, exc)
+ 
++    def _observe_subscription_client(self, client):
++        engine = getattr(self, 'context_compressor', None)
++        if engine is not None and getattr(engine, 'requires_serving_proof', False) is True:
++            engine.watch_client(client)
++        return client
++
+     def _create_request_openai_client(self, *, reason: str, api_kwargs: Optional[dict] = None) -> Any:
+         from unittest.mock import Mock
+         primary_client = self._ensure_primary_openai_client(reason=reason)
+@@ -536,14 +542,14 @@ class ClientLifecycleMixin:
+                 request_kwargs["default_headers"] = {**(request_kwargs.get("default_headers") or {}), **image_headers}
+         cached, stale = self._checkout_request_slot(_OPENAI_SLOT, request_kwargs)
+         if cached is not None:
+-            return cached
++            return self._observe_subscription_client(cached)
+         if stale is not None:
+             self._close_openai_client(stale, reason=f"reuse_evict:{reason}", shared=False)
+         client = self._create_openai_client(request_kwargs, reason=reason, shared=False)
+         # Snapshot nested dicts (default_headers) so an aliased inner object can't mutate the cache key.
+         snapshot = {k: dict(v) if isinstance(v, dict) else v for k, v in request_kwargs.items()}
+         self._store_request_slot(_OPENAI_SLOT, client, snapshot)
+-        return client
++        return self._observe_subscription_client(client)
+ 
+     def _close_request_openai_client(self, client: Any, *, reason: str) -> None:
+         if not self._release_request_slot(_OPENAI_SLOT, client, reason):
+@@ -606,13 +612,13 @@ class ClientLifecycleMixin:
+         key = self._request_anthropic_client_key()
+         cached, stale = self._checkout_request_slot(_ANTHROPIC_SLOT, key)
+         if cached is not None:
+-            return cached
++            return self._observe_subscription_client(cached)
+         if stale is not None:
+             self._close_request_anthropic_client(stale, reason=f"reuse_evict:{reason}")
+         client = self._build_anthropic_client_for_key(key)
+         logger.debug("Anthropic request client created (%s, shared=False) %s", reason, self._anthropic_log_context())
+         self._store_request_slot(_ANTHROPIC_SLOT, client, key)
+-        return client
++        return self._observe_subscription_client(client)
+ 
+     def _close_request_anthropic_client(self, client: Any, *, reason: str) -> None:
+         """Owner-thread close: clean finish keeps the pool warm; otherwise force-close sockets (CLOSE-WAIT) + SDK close."""
+diff --git a/agent/conversation_compression.py b/agent/conversation_compression.py
+index 37f392e7..d83e61a9 100644
+--- a/agent/conversation_compression.py
++++ b/agent/conversation_compression.py
+@@ -1555,6 +1555,8 @@ def _adopt_live_compression_child(
+     if not confirmed or str(confirmed) != child_session_id:
+         return None
+     agent.session_id = child_session_id
++    from gateway.toolbox_status import rotated as remember_toolbox_rotation
++    remember_toolbox_rotation(agent, parent_session_id, child_session_id)
+     _rebind_session_context(child_session_id)
+     _hand_off_metrics_segment(parent_session_id, child_session_id)
+     agent._session_db_created = True
+@@ -3207,6 +3209,8 @@ def _publish_rotated_compaction(
+         if isinstance(_handoff_message, dict):
+             _handoff_message[_DB_PERSISTED_MARKER] = True
+     agent.session_id = new_session_id
++    from gateway.toolbox_status import rotated as remember_toolbox_rotation
++    remember_toolbox_rotation(agent, old_session_id, new_session_id)
+     agent._db_flush_scan_prefix = None
+     _rebind_session_context(agent.session_id)
+     agent._session_db_created = True
+diff --git a/agent/conversation_compression_telemetry.py b/agent/conversation_compression_telemetry.py
+index c6908973..22a5217f 100644
+--- a/agent/conversation_compression_telemetry.py
++++ b/agent/conversation_compression_telemetry.py
+@@ -149,6 +149,13 @@ def _emit_compression_attempt_telemetry(
+         state = getattr(compressor, "prepared_compaction", None)
+         spliced = payload.get("prepared_summary") or (
+             state is not None and state.spliced_attempt_id is not None and state.spliced_attempt_id == seed["attempt_id"])
++        if own:
++            telemetry["total_duration_ms"] = payload["total_duration_ms"]
++        if spliced and commit_status == "committed" and state is not None:
++            with state._lock:
++                if state.toolbox_last_attempt != seed["attempt_id"]:
++                    state.toolbox_reuses += 1
++                    state.toolbox_last_attempt = seed["attempt_id"]
+         if spliced and commit_status != "committed":
+             from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
+ 
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+index 6ebdeb3c..00b63826 100644
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -1756,6 +1756,9 @@ def _run_conversation_turn(
+         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
+ 
++        engine = getattr(agent, "context_compressor", None)
++        if engine is not None and getattr(engine, "requires_serving_proof", False) is True:
++            engine.begin_main_request(agent, s.api_request_id)
+         early_result = _run_api_retry_loop(agent, s)
+         if early_result is not None:
+             return early_result
+diff --git a/agent/native_compaction.py b/agent/native_compaction.py
+index 609c763c..04e7242b 100644
+--- a/agent/native_compaction.py
++++ b/agent/native_compaction.py
+@@ -65,6 +65,8 @@ def is_codex_compaction_route(agent: Any) -> bool:
+ 
+ def native_compaction_enabled(agent: Any) -> bool:
+     """Resolve the policy against the live destination, including model switches and fallbacks."""
++    if getattr(getattr(agent, 'context_compressor', None), 'requires_serving_proof', False) is True:
++        return False
+     if getattr(agent, "_native_compaction_rejected", False) is True:
+         return False
+     mode = getattr(agent, "codex_responses_native_compaction", False)
+diff --git a/agent/prepared_compaction.py b/agent/prepared_compaction.py
+index 4877ff19..c0b6a2b5 100644
+--- a/agent/prepared_compaction.py
++++ b/agent/prepared_compaction.py
+@@ -136,6 +136,8 @@ class PreparedSummary(_Window):
+     telemetry: dict[str, Any] = field(default_factory=dict, compare=False)  # _SUMMARY_CALL_TELEMETRY of the pass
+     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
+     restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
++    # Optional engine-owned proof. Process-local only; never part of _saved_row.
++    origin_proof: Any = field(default=None, compare=False, repr=False)
+ 
+ 
+ class _PendingPass:
+@@ -297,6 +299,9 @@ class PreparedCompaction:
+         # The attempt that spliced the last summary. Lives here, not on the compressor, because a pre-commit
+         # cancel restores the compressor's attempt telemetry (and its prepared_summary flag) before the
+         # attempt record is emitted.
++        self.toolbox_reuses = 0
++        self.toolbox_last_attempt: Optional[str] = None
++        self.toolbox_pass_ms: Optional[int] = None
+         self.spliced_attempt_id: Optional[str] = None
+         self._boundaries = 0  # discard() calls that dropped something; a wait that spans one was discarded
+         self._restored_for: Optional[str] = None  # the session whose saved summary was looked up
+@@ -639,6 +644,7 @@ class PreparedCompaction:
+                     summary, worker._previous_summary,
+                     call_state={name: getattr(worker, name, None) for name in _SUMMARY_CALL_STATE},
+                     telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
++                    origin_proof=getattr(worker, "prepared_origin_proof", None),
+                 )
+                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
+                             window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)
+@@ -659,6 +665,7 @@ class PreparedCompaction:
+                 if entry is not None and self._pending is token:
+                     event = "pass_completed"
+                 if self._pending is token:
++                    self.toolbox_pass_ms = max(0, int((time.monotonic() - started) * 1000))
+                     self._pending = None
+                     if entry is not None:
+                         self._entry = entry
+@@ -731,6 +738,11 @@ def hand_over(source: Any, target: Any) -> None:
+     state = getattr(live, "prepared_compaction", None)
+     if state is None or getattr(detached, "prepared_compaction", None) is None:
+         return
++    authorize = getattr(live, "allow_prepared_transfer", None)
++    if callable(authorize) or callable(getattr(detached, "allow_prepared_transfer", None)):
++        if not callable(authorize) or not authorize(source, target):
++            state.discard("engine rejected transfer")
++            return
+     detached.prepared_compaction, live.prepared_compaction = state, PreparedCompaction()
+ 
+ 
+diff --git a/agent/subscription_summary.py b/agent/subscription_summary.py
+new file mode 100644
+index 00000000..118b2041
+--- /dev/null
++++ b/agent/subscription_summary.py
+@@ -0,0 +1,567 @@
++"""Hermes ContextEngine: pin summaries to the active direct Codex or Claude subscription."""
++from __future__ import annotations
++
++import hmac
++import json
++import logging
++import re
++import secrets
++import time
++from contextlib import closing, nullcontext
++from types import SimpleNamespace
++
++import httpx
++
++from agent import auxiliary_client as aux, context_compressor as cc, model_metadata as meta
++from agent.agent_init import _parse_compression_config
++from agent import codex_headers
++from hermes_cli.config import load_config
++
++log = logging.getLogger(__name__)
++PROVIDER = 'openai-codex'
++ENDPOINT = codex_headers.CODEX_AUX_BASE_URL
++TASK = 'compression'
++CLAUDE = 'https://api.anthropic.com'
++OAUTH_BETA = 'oauth-2025-04-20'
++HAIKU = re.compile(r'claude-haiku-([0-9]{1,3})(?:-([0-9]{1,3}))?(?:-([0-9]{8}))?')
++LUNA = re.compile(r'gpt-([0-9]+)(?:\.([0-9]+))?-luna')
++TERRA = re.compile(r'gpt-([0-9]+)(?:\.([0-9]+))?-terra')
++
++
++def _latest(pattern, windows, messages, reserve, *, fallback=None):
++    needed = meta.estimate_messages_tokens_rough(messages) + max(reserve, 8192)
++    matches = []
++    for model, window in windows.items():
++        match = pattern.fullmatch(model) if isinstance(model, str) else None
++        if match and type(window) is int and window >= needed:
++            version = tuple(int(field or 0) for field in match.groups())
++            matches.append((version, model, window))
++    if not matches:
++        if fallback is not None:
++            return _latest(fallback, windows, messages, reserve)
++        raise RuntimeError('No eligible subscription model fits the summary; preserve history')
++    _, model, window = max(matches)
++    return model, window
++
++
++def _choose(key, messages, reserve):
++    from agent.codex_service_tiers import _advertised_tiers
++    headers = {'Authorization': 'Bearer ' + key, **codex_headers.codex_account_headers(key)}
++    with httpx.Client(headers=headers, timeout=8, follow_redirects=False) as http:
++        from agent.account_usage import _codex_backend_urls
++        usage = http.get(_codex_backend_urls(ENDPOINT)[0]).raise_for_status().json()
++        limit = usage.get('rate_limit') or {}
++        periods = [limit.get(k) for k in ('primary_window', 'secondary_window') if limit.get(k) is not None]
++        if (limit.get('allowed') is not True or limit.get('limit_reached') is not False
++                or (usage.get('spend_control') or {}).get('reached') or not periods
++                or not all(isinstance(w, dict) and _available(w.get('used_percent')) for w in periods)):
++            raise RuntimeError('Insufficient or unknown Codex subscription allowance; preserve history')
++        entries, _ = meta.fetch_codex_catalog_entries(http.get, ENDPOINT)
++    windows = {}
++    for row in entries:
++        if (not isinstance(row, dict) or row.get('visibility') != 'list'
++                or row.get('available', True) is not True or row.get('disabled')
++                or row.get('default_service_tier') not in (None, 'default', 'standard')):
++            continue
++        if row.get('available_in_plans') is not None and usage.get('plan_type') not in row['available_in_plans']:
++            continue
++        levels = row.get('supported_reasoning_levels') or []
++        if any(isinstance(level, dict) and level.get('effort') == 'low' for level in levels):
++            slug = row.get('slug')
++            if isinstance(slug, str) and (LUNA.fullmatch(slug) or (
++                    TERRA.fullmatch(slug) and 'priority' in (_advertised_tiers(row) or ()))):
++                windows[slug] = row.get('context_window')
++    return _latest(TERRA, windows, messages, reserve, fallback=LUNA)
++
++
++def _choose_haiku(key, messages, reserve):
++    # Only subscription quota metadata can admit the request. A model listing by itself cannot.
++    headers = {'Authorization': 'Bearer ' + key, 'anthropic-version': '2023-06-01',
++               'anthropic-beta': OAUTH_BETA}
++    with httpx.Client(base_url=CLAUDE, headers=headers, timeout=8, follow_redirects=False) as http:
++        usage = http.get('/api/oauth/usage').raise_for_status().json()
++        if (usage.get('extra_usage') or {}).get('is_enabled') is not False:
++            raise RuntimeError('Claude overage not verifiably disabled; preserve history')
++        weeks = [usage.get(k) for k in ('seven_day', 'five_hour', 'seven_day_oauth_apps', 'seven_day_haiku')]
++        if not weeks[0] or any(not _available(w.get('utilization')) for w in weeks if w is not None):
++            raise RuntimeError('Insufficient or unknown Claude subscription allowance; preserve history')
++        windows, cursors, params = {}, set(), {}
++        for _ in range(20):
++            page = http.get('/v1/models', params=params).raise_for_status().json()
++            for row in page['data']:
++                if (row.get('id') and row.get('max_tokens', 0) >= max(reserve, 8192)
++                        and row.get('available', True) is True and not row.get('disabled')):
++                    windows[row['id']] = row.get('max_input_tokens')
++            if page.get('has_more') is False:
++                break
++            cursor = page.get('last_id')
++            if not isinstance(cursor, str) or not cursor or cursor in cursors:
++                raise RuntimeError('Ambiguous model catalog; preserve history')
++            cursors.add(cursor)
++            params = {'after_id': cursor}
++        else:
++            raise RuntimeError('Incomplete model catalog; preserve history')
++    return _latest(HAIKU, windows, messages, reserve)
++
++
++def _available(used):
++    return type(used) in (float, int) and 0 <= used < 100
++
++
++def _guard_wire(key, model, url, account=None, *, binding=None):
++    sent = False
++    cancelled = aux._capture_aux_cancel_check()
++
++    def guard(request):
++        nonlocal sent
++        if cancelled is not None and aux._captured_aux_cancel_requested(cancelled):
++            raise cc.AuxiliaryExplicitCancellation()
++        if binding is not None and not binding.active:
++            raise RuntimeError('Main route changed before dispatch; preserve history')
++        body = json.loads(request.content)
++        if (sent or request.method != 'POST' or str(request.url) != url
++                or request.headers.get('authorization') != 'Bearer ' + key
++                or 'x-api-key' in request.headers or body.get('model') != model
++                or body.get('service_tier') not in (('priority',) if account and TERRA.fullmatch(model) else (None, 'default'))
++                or body.get('speed')
++                or (account and request.headers.get('chatgpt-account-id') != account)):
++            raise RuntimeError('Summary request failed subscription checks')
++        sent = True
++    return guard
++
++
++def _send(key, model, messages, *, provider, endpoint, mode, reserve, binding=None):
++    # Never use the generic auxiliary recovery ladder, which may reselect the pool.
++    aux._set_relay_auxiliary_route(provider, model, mode)
++    claude = provider == 'anthropic'
++    timeout = aux._effective_aux_timeout(TASK, None)
++    kwargs = aux._build_call_kwargs(
++        provider, model, messages, task=TASK, base_url=endpoint, timeout=timeout,
++        no_progress_timeout=None if claude else aux._get_task_no_progress_timeout(TASK),
++        reasoning_config={'enabled': True, 'effort': 'low'},
++    )
++    if claude:
++        from agent.anthropic_adapter import build_anthropic_client
++        # Match Hermes' own Anthropic auxiliary path after authentication. Do not call
++        # _try_anthropic(): even with an explicit key it consults the credential pool.
++        kwargs['max_tokens'] = max(reserve, 8192)
++        raw = build_anthropic_client(key, endpoint, timeout=timeout, provider=provider)
++        guard = _guard_wire(key, model, endpoint + '/v1/messages', binding=binding)
++        # The caller already rejected non-OAuth credentials before fetching the catalog.
++        client = aux.AnthropicAuxiliaryClient(raw, model, key, endpoint, is_oauth=True)
++    else:
++        if TERRA.fullmatch(model):
++            kwargs['extra_body'] = {**(kwargs.get('extra_body') or {}), 'service_tier': 'priority'}
++        raw = aux._create_openai_client(api_key=key, base_url=endpoint, max_retries=0,
++                                      default_headers=aux._codex_cloudflare_headers(key, base_url=endpoint))
++        account = codex_headers.codex_account_headers(key)['ChatGPT-Account-ID']
++        guard = _guard_wire(key, model, endpoint + '/responses', account, binding=binding)
++        client = aux.CodexAuxiliaryClient(raw, model)
++    with closing(client):
++        # Check the JSON before Hermes encodes the Codex request as zstd.
++        raw._client.event_hooks['request'].insert(0, guard)
++        try:
++            result = aux._relay_sync_completion(
++                client, kwargs, provider=provider, api_mode=mode,
++                create=lambda request: aux._create_with_progress_once(client, request, TASK, provider=provider),
++            )
++        except aux._ClassifiedAttempt as exc:
++            raise exc.failure.error from None
++        return aux._validate_llm_response(result, TASK, provider=provider, base_url=endpoint, client=client)
++
++
++def _claude_card(accounts, quotas, owner):
++    from datetime import datetime, timezone
++    def matches(row):
++        return (row.get('provider') == 'claude' and not row.get('from') and
++                str(row.get('user') or '').casefold() == owner[1])
++    account, = [x for x in accounts if matches(x) and x.get('kind') == 'account']
++    quota, = [x for x in quotas if matches(x) and x.get('kind') == 'subscription']
++    age = (datetime.now(timezone.utc) - datetime.fromisoformat(quota['readAt'])).total_seconds()
++    windows = [w for w in quota['windows'] if 'fable' not in w['name'].lower()]
++    if (owner[0] != 'claude' or account.get('on') is not True or not account.get('id')
++            or not any(w['name'] == '7 days' for w in windows)
++            or not account.get('plan') or account['plan'] != quota.get('plan')
++            or account['pin'] != 'claude/' + account['id'] or account['pin'] != quota.get('pin')
++            or not 0 <= age <= 900 or not windows
++            or not all(_available(w['used']) and type(w.get('remaining')) in (float, int)
++                       and 0 < w['remaining'] <= 100 for w in windows)):
++        raise RuntimeError('Cannot verify Claude subscription quota; preserve history')
++    return account
++
++
++def _magpie_haiku(engine, key, base, owner, messages, reserve, binding):
++    # Never borrow credentials, send summaries to a group or retry another account.
++    import os
++    from pathlib import Path
++    cfg = load_config()['providers']['magpie']
++    if (not re.fullmatch(r'http://127\.0\.0\.1:[0-9]{1,5}/v1', base or '') or base != str(cfg.get('base_url')).rstrip('/')
++            or engine.api_mode != 'chat_completions' or engine.model not in cfg['models']
++            or not (engine.model.startswith('claude/claude-') or (engine.model.startswith('group/') and engine.model == os.getenv('HERMES_TOOLBOX_CLAUDE_GROUP')))
++            or not isinstance(key, str) or not key.strip()):
++        raise RuntimeError('Unverified Claude route; preserve history')
++    root = Path(os.getenv('XDG_CONFIG_HOME') or Path.home()/'.config')/'magpie'
++    def allowed():
++        provider, = [p for p in json.loads((root/'providers.json').read_bytes())['providers'] if p['id']=='claude']
++        if (json.loads((root/'settings.json').read_bytes()).get('claudeNoExtraUsage') is not True
++                or provider.get('fallback') or provider.get('fallbacks') or provider.get('disabled')):
++            raise RuntimeError('Claude overage or fallback not excluded; preserve history')
++        return provider['models']
++    visible = allowed()
++    def check_dispatch(request):
++        # A detached agent can cancel this worker without revoking its source binding.
++        if aux._aux_interrupt_cancel_requested() or engine._compression_cancelled():
++            raise cc.AuxiliaryExplicitCancellation()
++        if not binding.active or engine._binding is not binding:
++            raise RuntimeError('Claude binding changed; preserve history')
++
++    with httpx.Client(base_url=base+'/', headers={'Authorization':'Bearer '+key,'User-Agent':'hermes-agent'},
++                      event_hooks={'request': [check_dispatch]},
++                      trust_env=False, follow_redirects=False, timeout=15) as client:
++        def fetch(path):
++            return client.get(path).raise_for_status().json()['data']
++        card = _claude_card(fetch('magpie/accounts?provider=claude&models=1'),
++                            fetch('magpie/quotas?kept=1'), owner)
++        budget = max(8192, reserve)
++        windows = {row['id'][7:]:row['max_input_tokens'] for row in fetch('models')
++                   if row['id'].startswith('claude/claude-haiku-') and row['id'] in cfg['models']
++                   and row['id'][7:] in card['models'] and row['id'][7:] in visible
++                   and row.get('max_output_tokens', 0) >= budget}
++        slug, window = _latest(HAIKU, windows, messages, budget)
++        model = 'claude/' + slug
++        if not binding.active or engine._binding is not binding or slug not in allowed():
++            raise RuntimeError('Claude binding changed; preserve history')
++        result = client.post('chat/completions', headers={'X-Magpie-Account':card['pin']},
++                             json=dict(model=model, messages=messages, max_tokens=budget, stream=False),
++                             timeout=aux._effective_aux_timeout(TASK, None)).raise_for_status().json()
++        choice, = result['choices']
++        if (choice.get('finish_reason') != 'stop' or not binding.active or engine._binding is not binding
++                or _receipt(engine, result.get('id'), summary=model) != owner):
++            raise RuntimeError('Missing Claude summary receipt; preserve history')
++        parsed = SimpleNamespace(**{**choice, 'message': SimpleNamespace(**choice['message'])})
++        return SimpleNamespace(**{**result, 'choices': [parsed]}), model, window
++
++
++def _receipt(engine, rid, *, summary=None):
++    import os
++    from pathlib import Path
++    from urllib.parse import urlparse
++    cfg = load_config().get('providers', {}).get('magpie', {})
++    base = str(engine.base_url or '').rstrip('/')
++    if (engine.provider not in ('custom', 'custom:magpie', 'magpie') or engine.api_mode != 'chat_completions'
++            or base != str(cfg.get('base_url') or '').rstrip('/') or urlparse(base).hostname not in ('127.0.0.1', 'localhost', '::1')
++            or engine.model not in (cfg.get('models') or []) or not isinstance(rid, str) or not rid.startswith('chatcmpl-')):
++        return None
++    path = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config') / 'magpie/usage.jsonl'
++    for delay in (0, .04, .12):
++        if delay:
++            time.sleep(delay)
++        with path.open('rb') as f:
++            f.seek(max(0, f.seek(0, 2) - 262144))
++            rows = [json.loads(line) for line in f if rid.encode() in line]
++        matches = [r for r in rows if r.get('response_id') == rid]
++        if matches:
++            break
++    if len(matches) != 1:
++        return None
++    r = matches[0]
++    provider, user = r.get('provider'), r.get('providerAccount')
++    if summary and (provider != 'claude' or r.get('served') != summary[7:] or r.get('tier_sent') not in (None, '', 'default')):
++        return None
++    if (r.get('status') == 200 and r.get('agent') == 'hermes' and r.get('req') == (summary or engine.model)
++            and provider in ('codex', 'claude') and isinstance(user, str) and '@' in user):
++        return provider, user.casefold()
++
++
++def _subscription_key(owner):
++    from agent.credential_pool import load_pool
++    from hermes_cli.auth_constants import _decode_jwt_claims
++    from agent.anthropic_credentials import _is_oauth_token
++    provider, email = owner
++    matches = []
++    pool = load_pool(PROVIDER if provider == 'codex' else 'anthropic')
++    for entry in pool.entries():
++        key = entry.runtime_api_key
++        if not key:
++            continue
++        if pool._entry_needs_refresh(entry):
++            if provider == 'codex':
++                old = _decode_jwt_claims(key).get('https://api.openai.com/profile') or {}
++                if str(old.get('email') or '').casefold() != email:
++                    continue
++            elif not _is_oauth_token(key):
++                continue
++            renewed = pool.try_refresh_matching(api_key_hint=key, credential_id=entry.id)
++            if not renewed or renewed.id != entry.id:
++                raise RuntimeError('Subscription renewal failed; preserve history')
++            key = renewed.runtime_api_key
++        if provider == 'codex':
++            profile = _decode_jwt_claims(key).get('https://api.openai.com/profile') or {}
++        elif provider == 'claude' and _is_oauth_token(key):
++            headers = {'Authorization': 'Bearer ' + key, 'anthropic-beta': OAUTH_BETA}
++            profile = httpx.get(CLAUDE + '/api/oauth/profile', headers=headers, timeout=8,
++                                follow_redirects=False).raise_for_status().json()['account']
++        else:
++            continue
++        if str(profile.get('email') or '').casefold() == email:
++            matches.append(key)
++    if len(matches) != 1:
++        raise RuntimeError('No unique subscription for Magpie receipt; preserve history')
++    return matches[0]
++
++
++_PROOF_KEY = secrets.token_bytes(32)
++
++
++class AccountCompressor(cc.ContextCompressor):
++    reuse_prepared_on_manual = True
++    prepared_origin_proof = None
++
++    def _route_stamp(self):
++        owner = getattr(self._binding, 'owner', None)
++        if not self._binding.active or not self.api_key or not getattr(self._binding, 'confirmed', False):
++            return None
++        if self.provider in ('custom', 'magpie', 'custom:magpie') and not owner:
++            return None
++        # A key renewal is deliberately a miss. Never put a key or account ID in the candidate.
++        route = (self.provider, self.api_mode, str(self.base_url or '').rstrip('/'),
++                 self.model, self.api_key, owner)
++        return hmac.digest(_PROOF_KEY, json.dumps(route).encode(), 'sha256')
++
++    def allow_prepared_transfer(self, source, target):
++        other = target.context_compressor
++        if not isinstance(other, AccountCompressor) or self is other:
++            return False
++        self.adopt_main_credential(source)
++        other.adopt_main_credential(target)
++        stamp = self._route_stamp()
++        return bool(stamp and stamp == other._route_stamp())
++
++    def _valid_origin(self, candidate):
++        proof = getattr(candidate, 'origin_proof', None)
++        return bool(proof and proof.active and proof.stamp and proof.stamp == self._route_stamp())
++
++    def observe_main_response(self, rid):
++        if self.provider not in ('custom', 'magpie', 'custom:magpie'):
++            return
++        try:
++            owner = _receipt(self, rid)
++        except Exception:
++            owner = None
++        if owner != getattr(self._binding, 'owner', None):
++            self._invalidate_binding()
++            self._binding = SimpleNamespace(active=True, owner=owner)
++
++    @property
++    def name(self):
++        return self._engine_name
++
++    requires_serving_proof = True
++    _pending = None
++
++    def begin_main_request(self, agent, request_id):
++        self.adopt_main_credential(agent)
++        self._pending = SimpleNamespace(request=request_id, binding=self._binding, model=self.model, wire=None)
++
++    def watch_client(self, client):
++        """Attach to the request-scoped client, including reuse. Never store headers."""
++        http = getattr(client, '_client', None)
++        if not isinstance(http, httpx.Client):
++            return
++        hooks = http.event_hooks['response']
++        hooks[:] = [fn for fn in hooks if not getattr(fn, '_subscription_observer', False)]
++        pending = self._pending
++        if pending is None:
++            return
++
++        def received(response):
++            if self._pending is not pending or response.status_code != 200:
++                return
++            previous, pending.wire = pending.wire, False
++            if previous is not None:
++                return
++            request = response.request
++            if request.method != 'POST' or request.headers.get('authorization') != 'Bearer ' + (self.api_key or ''):
++                return
++            if 'x-api-key' in request.headers:
++                return
++            if self.provider in (PROVIDER, 'codex'):
++                account = codex_headers.codex_account_headers(self.api_key).get('ChatGPT-Account-ID')
++                pending.wire = bool(account and request.headers.get('ChatGPT-Account-ID') == account
++                                    and str(request.url) == ENDPOINT + '/responses')
++            elif self.provider == 'anthropic':
++                pending.wire = str(request.url.copy_with(query=None)) == CLAUDE + '/v1/messages'
++
++        setattr(received, '_subscription_observer', True)
++        hooks.append(received)
++
++    def finish_main_request(self, agent, request_id, response_id):
++        pending, self._pending = self._pending, None
++        self.adopt_main_credential(agent)
++        if (not pending or not request_id or not isinstance(response_id, str) or not response_id.strip()
++                or pending.request != request_id or pending.binding is not self._binding
++                or pending.model != getattr(agent, 'model', None) or not self.api_key
++                or (self.provider not in ('magpie', 'custom:magpie', 'custom') and pending.wire is not True)):
++            self._invalidate_binding()
++            self._binding = SimpleNamespace(active=True)
++            return
++        self.observe_main_response(response_id)
++        self._binding.confirmed = True
++        self.adopt_main_credential(agent)
++
++    def __init__(self, name):
++        self._engine_name = name
++        # User engines receive the real model/key via update_model immediately after loading.
++        self._binding = SimpleNamespace(active=True)
++        cfg = load_config()
++        main = cfg.get('model', {})
++        if isinstance(main, str):
++            main = {'default': main}
++        defaults = SimpleNamespace(model=main.get('default', ''), provider=main.get('provider', ''), api_mode=main.get('api_mode'))
++        s = _parse_compression_config(defaults, cfg)
++        super().__init__(model=defaults.model, provider=defaults.provider, threshold_percent=s.threshold,
++                         protect_first_n=s.protect_first, protect_last_n=s.protect_last,
++                         summary_target_ratio=s.target_ratio, min_tail_user_messages=s.min_tail_users,
++                         threshold_tokens_cap=s.threshold_tokens, model_thresholds=s.model_thresholds,
++                         tail_mode=s.tail_mode, abort_on_summary_failure=True,
++                         max_tokens=cfg.get('agent', {}).get('max_tokens'),
++                         proactive_prune_tokens=s.proactive_prune_tokens,
++                         proactive_prune_min_result_chars=s.proactive_prune_min_chars,
++                         proactive_prune_min_reclaim_tokens=s.proactive_prune_min_reclaim,
++                         custom_providers=cfg.get('custom_providers'))
++
++    def _invalidate_binding(self):
++        # Hermes uses copy.copy for its worker. The old flag is shared with that
++        # worker, but never holds a credential, and cannot revive on A -> B -> A.
++        self._binding.active = False
++        if self.prepared_origin_proof is not None:
++            self.prepared_origin_proof.active = False
++        if self.prepared_compaction is not None:
++            self.prepared_compaction.discard('subscription binding changed')
++
++    def update_model(self, model, context_length, base_url='', api_key='', provider='',
++                     api_mode='', max_tokens=None):
++        changed = (model, provider, base_url, api_mode, api_key) != (
++            self.model, self.provider, self.base_url, self.api_mode, self.api_key)
++        if changed:
++            self._invalidate_binding()
++        super().update_model(model, context_length, base_url, api_key, provider, api_mode, max_tokens)
++        if changed:
++            self._binding = SimpleNamespace(active=True)
++
++    def _take_prepared_summary(self, *args, **kwargs):
++        binding = self._binding
++        candidate = super()._take_prepared_summary(*args, **kwargs)
++        # Saved summaries do not carry the main account binding across agents.
++        if (candidate is None or not binding.active or getattr(candidate, 'restored', False)
++                or not self._valid_origin(candidate)):
++            return None
++        self._splice_tag = (id(candidate), binding)
++        return candidate
++
++    def _adopt_prepared_summary(self, prepared):
++        tag, self._splice_tag = getattr(self, '_splice_tag', None), None
++        if (not tag or tag[0] != id(prepared) or tag[1] is not self._binding or not tag[1].active
++                or not self._valid_origin(prepared)):
++            raise cc.AuxiliaryExplicitCancellation()
++        return super()._adopt_prepared_summary(prepared)
++
++    def adopt_main_credential(self, agent):
++        # The built-in method intentionally keeps stale keys for non-matching routes.
++        # Here a provider switch or missing key must disarm this engine until rebound.
++        mode = getattr(agent, 'api_mode', self.api_mode)
++        live = getattr(agent, 'api_key', None)
++        if mode == 'anthropic_messages':
++            live = getattr(agent, '_anthropic_api_key', live)
++        matches = (getattr(agent, 'provider', None) == self.provider and mode == self.api_mode
++                   and str(getattr(agent, 'base_url', '') or '').rstrip('/') == str(self.base_url or '').rstrip('/'))
++        key = live if matches and isinstance(live, str) else ''
++        if key != self.api_key:
++            self._invalidate_binding()
++            self.api_key = key
++            self._binding = SimpleNamespace(active=True)
++        # maybe_prepare calls this before shallow-copying the worker. Keep the
++        # revocation flag shared with it even after hand_over moves the state.
++        stamp = self._route_stamp()
++        proof = self.prepared_origin_proof
++        if proof is None or not proof.active or proof.stamp != stamp:
++            if proof is not None:
++                proof.active = False
++            self.prepared_origin_proof = SimpleNamespace(active=True, stamp=stamp)
++
++    def _call_summary_llm(self, messages, prompt_started_at, data_use=frozenset()):
++        def route():
++            return self.api_key, self.provider, self.api_mode, str(self.base_url or '').rstrip('/'), self.model
++
++        binding = self._binding
++        if not binding.active or not self._route_stamp():
++            raise RuntimeError('Missing confirmed main response; preserve history')
++        original = route()
++        key, provider, mode, base, main = original
++        self._last_aux_resolved_model = None
++        if cc.take_pinned_summary_route() is not None:
++            raise RuntimeError('External compression retry declined; preserve history')
++        started = time.monotonic()
++        reserve = self.max_summary_tokens or 0
++        owner = getattr(binding, 'owner', None)
++        via_magpie = bool(owner and owner[0] == 'claude' and provider in ('custom', 'magpie', 'custom:magpie'))
++        if via_magpie:
++            provider = 'magpie'
++        elif owner and provider in ('custom', 'magpie', 'custom:magpie'):
++            key = _subscription_key(owner)
++            if owner[0] == 'codex':
++                provider, base, mode = PROVIDER, ENDPOINT, 'codex_responses'
++            else:
++                raise RuntimeError('Unrecognized subscription; preserve history')
++        elif not isinstance(key, str) or not key.strip() or str(main).startswith(('group/', 'agy-cli/')):
++            raise RuntimeError('Missing direct subscription identity; preserve history')
++        if via_magpie:
++            endpoint, model, window = base, None, None
++        elif provider in (PROVIDER, 'codex') and base == ENDPOINT and mode == 'codex_responses':
++            if not codex_headers.codex_account_headers(key).get('ChatGPT-Account-ID'):
++                raise RuntimeError('Missing direct Codex identity; preserve history')
++            provider, endpoint = PROVIDER, ENDPOINT
++            model, window = _choose(key, messages, reserve)
++        elif provider == 'anthropic' and base in (CLAUDE, CLAUDE + '/v1') and mode == 'anthropic_messages':
++            from agent.anthropic_credentials import _is_oauth_token
++            if not _is_oauth_token(key):
++                raise RuntimeError('Claude subscription OAuth required; preserve history')
++            endpoint = CLAUDE
++            model, window = _choose_haiku(key, messages, reserve)
++        else:
++            raise RuntimeError('Cannot bind this route to a direct subscription; preserve history')
++        checked = time.monotonic()
++        gate = aux._acquire_sync_aux_semaphore(TASK)
++        runtime = dict(provider=provider, model=main, base_url=endpoint, api_key=key, api_mode=mode)
++        timing = {'prompt_build_ms': aux._elapsed_ms(prompt_started_at, started)}
++        try:
++            with (gate or nullcontext(), aux.aux_interrupt_protection(), aux.scoped_runtime_main(runtime),
++                  aux.bind_session_data_use(data_use), aux._relay_aux_call_scope((TASK,), {})):
++                if self._compression_cancelled():
++                    raise cc.AuxiliaryExplicitCancellation()
++                if not binding.active or route() != original:
++                    raise RuntimeError('Main route changed during preflight; preserve history')
++                timing['queue_wait_ms'] = aux._elapsed_ms(checked)
++                timing['subscription_check_ms'] = aux._elapsed_ms(started, checked)
++                if via_magpie:
++                    response, model, window = _magpie_haiku(self, key, base, owner, messages, reserve, binding)
++                else:
++                    response = _send(key, model, messages, provider=provider, endpoint=endpoint, mode=mode,
++                                     reserve=reserve, binding=binding)
++                log.info('Subscription compression: provider=%s model=%s source=turn', provider, model)
++        finally:
++            self._record_aux_compression_call(prompt_messages=messages, max_tokens=None,
++                duration_ms=aux._elapsed_ms(started), aux_provider=provider, aux_model=model,
++                effective_aux_context=window, phase_timings=timing)
++        if self._compression_cancelled():
++            raise cc.AuxiliaryExplicitCancellation()
++        if not binding.active or route() != original:
++            raise RuntimeError('Main route changed during summary; discard reply')
++        text = response.choices[0].message.content
++        if not isinstance(text, str) or not text.strip() or cc._is_refusal_response(response, text):
++            raise RuntimeError('Context compression returned empty or refused summary')
++        if cc._response_finish_reason(response) == 'length':
++            raise RuntimeError(f'Incomplete summary: {cc._TRUNCATED_SUMMARY_MARKER}')
++        # Hermes uses this field to authorize a main-model retry on failure.
++        self._last_aux_resolved_model = model
++        return text
+diff --git a/agent/turn_response_intake.py b/agent/turn_response_intake.py
+index 889a833c..76643254 100644
+--- a/agent/turn_response_intake.py
++++ b/agent/turn_response_intake.py
+@@ -206,6 +206,11 @@ def normalize_model_response(
+     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
+     the post-response hooks and continuation guards, in the original order."""
+     assistant_message = normalize_response_for_agent(agent, response)
++    engine = getattr(agent, "context_compressor", None)
++    if engine is not None and getattr(engine, "requires_serving_proof", False) is True:
++        engine.finish_main_request(agent, api_request_id, getattr(response, "id", None))
++    elif callable(observer := getattr(engine, "observe_main_response", None)):
++        observer(getattr(response, "id", None))
+     # A request-local recovery hint has now been consumed. Clear it before any
+     # response guard can continue; another empty response may queue a fresh hint.
+     agent._empty_response_retry_hint = None
+diff --git a/apps/desktop/src/app/chat/composer/index.tsx b/apps/desktop/src/app/chat/composer/index.tsx
+index f6589466..73e86733 100644
+--- a/apps/desktop/src/app/chat/composer/index.tsx
++++ b/apps/desktop/src/app/chat/composer/index.tsx
+@@ -71,6 +71,7 @@ import { escapeHaltsTurn } from './escape-halts-turn'
+ import { markActiveComposer } from './focus'
+ import { HelpHint } from './help-hint'
+ import { HistoryGhost, useHistorySuggestion } from './history-ghost'
++import { handleGhostKey, useComposerGhost } from './plugin-ghost'
+ import { useAtCompletions } from './hooks/use-at-completions'
+ import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
+ import { useComposerBusyInput } from './hooks/use-composer-busy-input'
+@@ -998,6 +999,7 @@ export function ChatBar({
+     scheduleFlushEditorToDraft(event.currentTarget)
+   }
+ 
++  const ghost = useComposerGhost(sessionId, profile, !hasComposerPayload && !busy && !inputDisabled && !trigger && !sessionLoading && !blockingPrompt && !queueEdit && !compacting)
+   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+     // Self-heal a stale composition flag before the guard below reads it.
+     // compositionend can be missed (focus jumps, input-source switches, or a
+@@ -1019,6 +1021,7 @@ export function ChatBar({
+     if (composingRef.current || event.nativeEvent.isComposing) {
+       return
+     }
++    if (handleGhostKey(ghost, event)) return
+ 
+     // PageUp/PageDown: the composer is a single-line contentEditable — these
+     // keys have no text-editing purpose, and letting their default bubble to
+@@ -1546,7 +1549,8 @@ export function ChatBar({
+           hudNativeDrag && '[-webkit-app-region:no-drag]'
+         )}
+         contentEditable={!inputDisabled}
+-        data-placeholder={placeholder}
++        data-ghost={ghost ? 'true' : undefined}
++        data-placeholder={ghost?.text ?? placeholder}
+         data-slot={RICH_INPUT_SLOT}
+         dir={textDirection}
+         onBeforeInput={handleEditorBeforeInput}
+diff --git a/apps/desktop/src/app/chat/composer/plugin-ghost.ts b/apps/desktop/src/app/chat/composer/plugin-ghost.ts
+new file mode 100644
+index 00000000..eec62d29
+--- /dev/null
++++ b/apps/desktop/src/app/chat/composer/plugin-ghost.ts
+@@ -0,0 +1,48 @@
++import { useSyncExternalStore } from 'react'
++
++export interface ComposerGhost {
++  sessionId: string
++  profile: string
++  text: string
++  accept: () => void
++  dismiss: () => void
++}
++
++const listeners = new Set<() => void>()
++let active: ComposerGhost | null = null
++function subscribe(listener: () => void) {
++  listeners.add(listener)
++  return () => { listeners.delete(listener) }
++}
++
++/** The publisher never receives the editor, its draft, or keyboard events. */
++export function publishComposerGhost(value: ComposerGhost) {
++  if (!value.sessionId || !value.profile || !value.text.trim() || value.text.length > 500 || /[\r\n]/.test(value.text)) {
++    return () => {}
++  }
++  const entry = Object.freeze({ ...value })
++  active = entry
++  listeners.forEach(fn => fn())
++  return () => {
++    if (active !== entry) return
++    active = null
++    listeners.forEach(fn => fn())
++  }
++}
++
++export function useComposerGhost(session: string | null | undefined, profile: string | null | undefined, enabled: boolean) {
++  const ghost = useSyncExternalStore(subscribe, () => active)
++  return enabled && ghost && ghost.sessionId === session && ghost.profile === (profile ?? 'default') ? ghost : null
++}
++
++export function handleGhostKey(ghost: ComposerGhost | null, event: React.KeyboardEvent<HTMLDivElement>) {
++  if (!ghost || active !== ghost || event.defaultPrevented || event.repeat || event.keyCode === 229 ||
++    event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
++    (event.key !== 'Tab' && event.key !== 'Escape') || event.currentTarget.textContent ||
++    event.currentTarget.dataset.placeholder !== ghost.text) return false
++  event.preventDefault()
++  event.stopPropagation()
++  if (event.key === 'Tab') ghost.accept()
++  else ghost.dismiss()
++  return true
++}
+diff --git a/apps/desktop/src/app/redesign/portal-composer.css b/apps/desktop/src/app/redesign/portal-composer.css
+index 6b92c50a..1a78a12c 100644
+--- a/apps/desktop/src/app/redesign/portal-composer.css
++++ b/apps/desktop/src/app/redesign/portal-composer.css
+@@ -849,10 +849,15 @@
+ :root[data-shell='portal']
+   [data-portal-composer]
+   .portal-composer-body
+-  [data-slot='composer-rich-input']:is(:empty, [data-empty])::before {
++  [data-slot='composer-rich-input']:not([data-ghost]):is(:empty, [data-empty])::before {
+   content: none !important;
+ }
+ 
++/* A plugin suggestion replaces the cycling headline only while it is published. */
++:root[data-shell='portal'] [data-portal-composer] .portal-composer-field:has([data-slot='composer-rich-input'][data-ghost]) .portal-composer-placeholder {
++  display: none;
++}
++
+ /* Open state for EVERY menu trigger in the row: a 10% fill and full ink, not a glyph change. */
+ :root[data-shell='portal'] [data-portal-composer] .portal-composer-body [aria-expanded='true'] {
+   background: var(--portal-nav-fill-selected);
+diff --git a/apps/desktop/src/sdk/index.ts b/apps/desktop/src/sdk/index.ts
+index f1052d0a..18f10a83 100644
+--- a/apps/desktop/src/sdk/index.ts
++++ b/apps/desktop/src/sdk/index.ts
+@@ -1467,6 +1467,7 @@ export {
+ /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
+  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
+ export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
++export { type ComposerGhost, publishComposerGhost } from '@/app/chat/composer/plugin-ghost'
+ /** The features a claim can cover, and how an insert places its text (`block`, `inline`, `prefix`). */
+ export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/focus'
+ /** The app's active-composer routing key, for a plugin surface that is not a
+diff --git a/gateway/session_controls.py b/gateway/session_controls.py
+index c2d54b5e..b75b967f 100644
+--- a/gateway/session_controls.py
++++ b/gateway/session_controls.py
+@@ -128,7 +128,7 @@ def _log_storage_failure(profile, method, session_id, exc: sqlite3.Error | Persi
+ # ``session.detach end_reason``: a short snake_case label, stored verbatim as ``sessions.end_reason``.
+ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
+ # Verbs whose param sets are closed and never carried a ``profile`` key.
+-_PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
++_PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.toolbox_status', 'session.resume', 'session.detach',
+                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
+                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
+@@ -302,6 +302,7 @@ class AuthorityConnection:
+                     'plugins.list': self.plugins_list, 'command.observe': self.command_observe,
+                     'slash.exec': self.slash_exec, 'command.dispatch': self.command_dispatch,
+                     'session.list': self.list_sessions, 'session.info': self.info,
++                    'session.toolbox_status': self.toolbox_status,
+                     'session.mutate': self.mutate, 'bot_relay.deliver': self.bot_deliver,
+                     'bot_relay.settle': self.bot_settle, 'bot_relay.cancel': self.bot_cancel,
+                     'bot_relay.roster.sync': self.bot_roster, 'bot_relay.outbox.drain': self.bot_outbox,
+@@ -685,6 +686,11 @@ class AuthorityConnection:
+                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
+                 'skin': await asyncio.to_thread(resolved_skin)}
+ 
++    async def toolbox_status(self, ref, params):
++        await self.authority.resolve(self.actor, ref)
++        from gateway.toolbox_status import snapshot
++        return snapshot(self.authority.agent(ref), self.authority.profile_id)
++
+     async def info(self, ref, params):
+         from gateway.session_local_inventory import snapshot_info
+         if set(params) != {'session_id'}:
+diff --git a/gateway/session_local.py b/gateway/session_local.py
+index 50ff1900..64d2bd67 100644
+--- a/gateway/session_local.py
++++ b/gateway/session_local.py
+@@ -575,6 +575,10 @@ def _resolve_session_effort_fields(
+                 else parse_service_tier((effective.get('agent') or {}).get('service_tier')) or '')
+         resolved_model = model or next_model
+         provider, base_url, api_mode = route.get('provider'), route.get('base_url'), route.get('api_mode')
++        # Publish the same tier the pre-turn speed picker accepted.
++        if not base_url and provider in ('magpie', 'custom:magpie'):
++            from gateway.session_route_identity import resolved_route
++            provider, base_url = resolved_route(route, effective)
+     else:
+         return {}
+     if tier_override is not None and not resolved_model:
+diff --git a/gateway/session_mutation_compress.py b/gateway/session_mutation_compress.py
+index 48553e44..40bf1f44 100644
+--- a/gateway/session_mutation_compress.py
++++ b/gateway/session_mutation_compress.py
+@@ -114,7 +114,7 @@ async def prepare_compress(authority, live, payload, prepared):
+             return rejoin_compressed_head_and_tail(compressed, tail), compressor
+     compressed, compressor = await asyncio.to_thread(summarize)
+     owner.context_compressor = compressor
+-    owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
++    owner.owned = resident is None and type(compressor) is not ContextCompressor
+     # The same report every native /compress prints ("Compressed: N → M messages").
+     from agent.manual_compression_feedback import summarize_manual_compression
+     if compressed is None:
+@@ -159,7 +159,8 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
+     engine._last_compress_refused_would_grow = False
+     compressed = engine.compress(json.loads(json.dumps(head)), **_supported_compression_kwargs(
+         engine.compress, current_tokens=estimate_request_tokens_rough(head),
+-        focus_topic=request.focus_topic, force=True, memory_context=memory_context))
++        focus_topic=request.focus_topic, force=True, memory_context=memory_context,
++        fresh_summary=bool(request.partial)))
+     if compressed == head:
+         return None
+     compressed = rejoin_compressed_head_and_tail(compressed, tail)
+@@ -209,8 +210,19 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target,
+     from agent.context_compressor import ContextCompressor
+     if resident is not None:
+         engine = getattr(resident, 'context_compressor', None)
++        if ((config.get('context') or {}).get('same_account') is True
++                and getattr(engine, 'requires_serving_proof', False) is not True):
++            raise AuthorityRefusal('runtime_coordination_required')
++        if engine is not None and getattr(engine, 'reuse_prepared_on_manual', False) is True:
++            if getattr(resident, 'session_id', None) != target or engine.model != model:
++                raise AuthorityRefusal('runtime_coordination_required')
++            if callable(adopt := getattr(engine, 'adopt_main_credential', None)):
++                adopt(resident)
++            return engine
+         return None if engine is None or isinstance(engine, ContextCompressor) else engine
+     if policy.safe_mode:
++        if (config.get('context') or {}).get('same_account') is True:
++            raise AuthorityRefusal('runtime_coordination_required')
+         return None
+     from agent.agent_init import _select_context_engine
+     engine = _select_context_engine(config)
+diff --git a/gateway/session_tui_config.py b/gateway/session_tui_config.py
+index b2b728cf..a86f3c6d 100644
+--- a/gateway/session_tui_config.py
++++ b/gateway/session_tui_config.py
+@@ -273,6 +273,11 @@ def service_tier_options(connection, ref, policy, *, include_ultrafast=True):
+         config, model = policy.effective(connection.authority, secrets=False) if policy else ({}, None)
+         route = config.get('model') or {}
+         provider, base_url = route.get('provider'), route.get('base_url')
++        # Before the first turn Desktop can pin the provider name without its URL.
++        # Resolve only that named entry. Explicit endpoints and a live agent win.
++        if not base_url and provider in ('magpie', 'custom:magpie'):
++            from gateway.session_route_identity import resolved_route
++            provider, base_url = resolved_route(route, config)
+         if policy is not None and policy.follows_profile:
+             from gateway.session_policy import route_launch_key
+             access_token = route_launch_key(connection.authority, policy, config) or route.get('api_key')
+diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
+index b28206c2..e770ba69 100644
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -1242,6 +1242,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
+     # plugins/context_engine/<name>/ or ~/.hermes/plugins/.
+     "context": {
+         "engine": "compressor",
++        "same_account": False,  # Requires a named engine with explicit subscription-summary support.
+         # Return freed glibc pages at agent/TUI cleanup boundaries (no-op elsewhere).
+         "memory_trim": {
+             "enabled": True,
+diff --git a/hermes_cli/models.py b/hermes_cli/models.py
+index 1be4c126..96834339 100644
+--- a/hermes_cli/models.py
++++ b/hermes_cli/models.py
+@@ -1229,13 +1229,42 @@ def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
+     return is_anthropic_fast_mode_model(model_id)
+ 
+ 
++def _verified_fast_members(model_id) -> bool:
++    """Only offer Priority for the audited local Codex group, never a mixed route."""
++    import json
++    import os
++    from pathlib import Path
++
++    root = Path(os.getenv('XDG_CONFIG_HOME') or Path.home() / '.config')
++    try:
++        groups = json.loads((root / 'magpie/providers.json').read_bytes())['groups']
++        group, = [g for g in groups if g.get('id') and 'group/' + g['id'] == model_id]
++        members = group['members']
++        return bool(isinstance(members, list) and members and set(members) <= {
++            'codex/gpt-6.2-sol', 'codex/gpt-6.3-astra', 'codex/gpt-6.1-terra'})
++    except (OSError, ValueError, TypeError, KeyError, AttributeError):
++        return False
++
++
+ def _fast_mode_route_supported(
+     model_id: Optional[str], provider: Optional[str], base_url: Optional[str], tier: Optional[str] = None) -> bool:
+-    """Only the first-party endpoint that bills for fast mode may receive its params."""
++    """Allow first-party tiers and explicit Codex models on the configured local Magpie gateway."""
+     from urllib.parse import urlparse
+ 
+     from agent.model_metadata import is_grok_46_family
+ 
++    if (normalize_provider(provider) in {"magpie", "custom:magpie", "custom"}
++            and ((str(model_id).startswith('group/') and model_id == os.getenv('HERMES_TOOLBOX_FAST_GROUP')) or str(model_id or "").startswith("codex/gpt-")) and base_url):
++        # The picker uses the configured slug, while live sessions may resolve it to custom.
++        cfg = _get_provider_config_dict("magpie")
++        endpoint = str(cfg.get("base_url") or "").rstrip("/")
++        configured = cfg.get("models")
++        if (str(base_url).rstrip("/") == endpoint and isinstance(configured, (list, dict))
++                and model_id in configured):
++            url = urlparse(endpoint)
++            return (url.scheme in {"http", "https"} and url.hostname in {"127.0.0.1", "::1", "localhost"}
++                    and url.path == "/v1" and not (url.username or url.password or url.query or url.fragment))
++
+     if _is_anthropic_fast_model(model_id):
+         allowed = {"anthropic": "api.anthropic.com"}
+     elif is_grok_46_family(str(model_id or "")):
+@@ -1267,6 +1296,12 @@ def resolve_fast_mode_overrides(
+     Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix."""
+     if normalize_provider(provider) == "bedrock":
+         return bedrock_fast_mode_overrides(model_id, base_url, tier)
++    if str(model_id).startswith('group/') and model_id == os.getenv('HERMES_TOOLBOX_FAST_GROUP'):
++        if (normalize_provider(provider) not in {'magpie', 'custom:magpie', 'custom'}
++                or tier == 'ultrafast' or not base_url or not _fast_mode_route_supported(model_id, provider, base_url, tier)
++                or not _verified_fast_members(model_id)):
++            return None
++        return {'service_tier': 'priority'}
+     if not model_supports_fast_mode(model_id):
+         return None
+     if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier):
+diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
+index 9bdb6711..50900baa 100644
+--- a/tui_gateway/contracts/canonical.py
++++ b/tui_gateway/contracts/canonical.py
+@@ -185,6 +185,22 @@ class CanonicalSessionInfoParams(Params):
+     session_id: str
+ 
+ 
++class ToolboxStatus(Result):
++    protocol: int
++    levels: list[str]
++    remaining: int | None
++    workers: list[dict[str, str]]
++    effort: str | None
++    phase: str
++    reuses: int
++    pass_ms: int | None
++    compression_ms: int | None
++
++
++canonical_method("session.toolbox_status", params=CanonicalSessionInfoParams, result=ToolboxStatus,
++                 doc="Read-only Toolbox activity for the authorized session.")
++
++
+ class SessionInventoryFields(Result):
+     """Main's banner / status-bar inventory (``gateway/session_local_inventory.py::session_inventory``):
+     the shapes ``tui_gateway/server.py::_session_info`` sent, computed for the session's frozen policy.
