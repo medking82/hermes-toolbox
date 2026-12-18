@@ -95,7 +95,7 @@ class Surface(unittest.TestCase):
         r = self.control()
         self.assertEqual((r['moa'], r['delegate']), (False, False))
         self.assertTrue(r['route']['eligible'])
-        self.assertEqual(r['route']['roles']['research'], ['terra'])
+        self.assertEqual(r['route']['roles']['research'], {'families': ['terra'], 'model': None})
         self.assertEqual(self.team.hint('s1'), '', 'switches off -> nothing injected')
 
     def test_hint_follows_switches(self):
@@ -110,6 +110,28 @@ class Surface(unittest.TestCase):
         self.assertEqual(self.control(name='moa', value='yes')['error'], 'invalid')
         self.live = agent(provider='nous', model='upstage/solar')
         self.assertEqual(self.team.hint('s1'), '', 'non-subscription route gets no hint')
+
+    def test_hint_said_once_until_switches_change_or_compaction(self):
+        self.control(name='moa', value=True)
+        first = self.team.hint('s1', [{'role': 'user', 'content': 'hi'}])
+        self.assertIn('role=advise', first)
+        seen = [{'role': 'user', 'content': 'hi', 'api_content': 'hi\n\n' + first}, {'role': 'assistant', 'content': 'ok'},
+                {'role': 'user', 'content': 'next'}]
+        self.assertEqual(self.team.hint('s1', seen), '', 'already in the transcript')
+        parts = [{'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}, {'type': 'text', 'text': first}]}]
+        self.assertEqual(self.team.hint('s1', parts), '', 'multimodal rows count too')
+        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': 'summary of earlier work'}]), first,
+                         'compaction dropped it: say it again')
+        self.control(name='delegate', value=True)
+        both = self.team.hint('s1', seen)
+        self.assertIn('implement for bounded edits', both, 'switch change is announced')
+        seen.append({'role': 'user', 'content': 'x', 'api_content': 'x\n\n' + both})
+        self.assertEqual(self.team.hint('s1', seen), '')
+        self.control(name='moa', value=False); self.control(name='delegate', value=False)
+        self.assertEqual(self.team.hint('s1', seen), team.HINT_OFF)
+        seen.append({'role': 'user', 'content': 'y', 'api_content': 'y\n\n' + team.HINT_OFF})
+        self.assertEqual(self.team.hint('s1', seen), '', 'off is said once')
+        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': 'fresh chat'}]), '', 'never on: nothing')
 
     def test_invoke_gating_and_success(self):
         call = lambda role, tasks: json.loads(self.team.invoke({'role': role, 'tasks': tasks}, session_id='s1'))
@@ -165,7 +187,7 @@ class Compression(unittest.TestCase):
         self.cfg = {}
 
     def turn(self):
-        self.team.compression('s1')
+        self.team.turn_started('s1')
         for t in list(__import__('threading').enumerate()):
             if t.name == 'toolbox-catalog':
                 t.join(2)
@@ -177,6 +199,20 @@ class Compression(unittest.TestCase):
         self.turn()
         self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra')
         self.assertEqual(self.team.summaries['s1']['model'], 'gpt-6.1-terra')
+
+    def test_first_turn_applies_when_catalog_arrives_and_resolves_roles(self):
+        class Live:  # weakref-able, like the real agent
+            pass
+        live = Live(); live.__dict__.update(vars(self.live)); self.live = live
+        with patch.object(team, 'session_agent', lambda sid: live), \
+             patch.object(team, 'conversation_key', lambda a=None, sid='': 'c'):
+            self.turn()
+            self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra', 'no second turn needed')
+            route = self.team.control({}, session_id='s1')['route']
+        self.assertTrue(route['resolved'])
+        self.assertEqual({k: v['model'] for k, v in route['roles'].items()},
+                         {'advise': 'gpt-6.3-astra', 'research': 'gpt-6.1-terra', 'implement': 'gpt-6.1-terra',
+                          'analyze': 'gpt-6.2-sol', 'review': 'gpt-6.3-astra'})
 
     def test_respects_user_model_and_official_fallback(self):
         self.cfg = {'auxiliary': {'compression': {'model': 'my-model'}}}
@@ -239,13 +275,15 @@ class PanelRoute(unittest.TestCase):
         with patch.object(team, 'session_agent', lambda sid: None), \
              patch.object(team, 'session_route', lambda sid: ('anthropic', 'claude-opus-5-5')):
             r = t.control({}, session_id='s1')
-        self.assertEqual(r['route']['roles'], {'advise': ['mythos', 'fable'], 'research': ['haiku'],
-                                               'implement': ['sonnet'], 'analyze': ['sonnet'], 'review': ['main']})
+        self.assertEqual({k: v['families'] for k, v in r['route']['roles'].items()},
+                         {'advise': ['mythos', 'fable'], 'research': ['haiku'],
+                          'implement': ['sonnet'], 'analyze': ['sonnet'], 'review': ['main']})
+        self.assertFalse(r['route']['resolved'])
         t.routes['s2'] = ('openai-codex', 'gpt-6.2-sol')
         with patch.object(team, 'session_agent', lambda sid: None), patch.object(team, 'session_route', lambda sid: None):
             r = t.control({}, session_id='s2')
-        self.assertEqual(r['route']['roles']['advise'], ['astra'])
-        self.assertEqual(r['route']['roles']['analyze'], ['sol'])
+        self.assertEqual(r['route']['roles']['advise']['families'], ['astra'])
+        self.assertEqual(r['route']['roles']['analyze']['families'], ['sol'])
 
 
 if __name__ == '__main__':

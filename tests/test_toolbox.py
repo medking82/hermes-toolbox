@@ -203,6 +203,14 @@ class Toolbox4(unittest.TestCase):
         r = self.ctx.rpc['predict']({}, session_id='s')
         self.assertEqual((r['status'], r['intent'], r['error']), ('local', 'failure', 'RuntimeError'))
 
+    def test_steps_aside_for_official_suggestions(self):
+        self.box().read_official = lambda: {'display': {'prompt_suggestions': True}}
+        self.assertTrue(self.ctx.rpc['settings']({}, session_id='s')['officialNeo'])
+        self.set('ai', True)
+        self.end(session_id='s', turn_id='t1', user_message='a', assistant_response='构建失败')
+        self.assertEqual(self.ctx.rpc['predict']({}, session_id='s'), {'status': 'official'})
+        self.ctx.llm.complete.assert_not_called()
+
     def test_neo_off_stores_nothing(self):
         self.set('neo', False)
         self.end(session_id='s', turn_id='t1', user_message='a', assistant_response='构建失败')
@@ -228,8 +236,8 @@ class Toolbox4(unittest.TestCase):
         self.assertEqual((r['moa']['default'], r['delegation']['backend']), ('review', 'model_map'))
         self.assertEqual([b['name'] for b in r['delegation']['backends']], ['default', 'model_map', 'broken'])
         c = r['compression']
-        self.assertEqual((c['engine'], c['sameAccount'], c['prepareAhead'], c['model']),
-                         ('hermes-toolbox', True, True, 'magpie:codex/gpt-6.1-terra'))
+        self.assertEqual((c['engine'], c['prepareAhead'], c['model']),
+                         ('hermes-toolbox', True, 'magpie:codex/gpt-6.1-terra'))
         self.assertEqual(r['cache']['ttl'], '1h')
         self.box().read_official = lambda: {}
         r = self.ctx.rpc['official']({}, session_id='s')

@@ -11,6 +11,8 @@ import hashlib
 import json
 import re
 import threading
+import time
+import weakref
 
 CODEX, CLAUDE, MAGPIE = 'openai-codex', 'anthropic', 'magpie'
 ENDPOINTS = {CODEX: 'https://chatgpt.com/backend-api/codex', CLAUDE: 'https://api.anthropic.com'}
@@ -336,6 +338,34 @@ HINT_DELEGATE = ('For independent subtasks, prefer subscription_team over plain 
                  'of complex changes. Batch only disjoint work and verify every result yourself.')
 
 
+HINT_OFF = 'subscription_team was turned off for this chat. Work on the main model.'
+
+
+def _texts(row):
+    for value in (row.get('api_content'), row.get('content')):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for part in value:
+                if isinstance(part, dict) and isinstance(part.get('text'), str):
+                    yield part['text']
+
+
+def last_hint(history):
+    """The collaboration note the model most recently saw in this transcript, or None.
+
+    Hermes replays what a hook appended to a user message, so the note only needs saying once; it is
+    said again when the switches change or compaction dropped the message that carried it."""
+    for row in reversed(history or []):
+        if isinstance(row, dict) and row.get('role') == 'user':
+            for text in _texts(row):
+                if HINT_OFF in text:
+                    return HINT_OFF
+                if HINT_BASE in text:
+                    return ' '.join(part for part in (HINT_BASE, HINT_MOA, HINT_DELEGATE) if part in text)
+    return None
+
+
 def live_parent(sid):
     from agent.subagent_lifecycle import get_active_subagent_parent
     agent = get_active_subagent_parent()
@@ -438,9 +468,11 @@ class Team:
         self.lock = threading.Lock()
         self.activity = {}  # conversation -> last calls (bounded, for the panel)
         self.routes = {}    # session -> (provider, model) last seen by the turn hook
-        self.summaries = {} # session -> {'model', 'state'} for the panel
+        self.summaries = {} # session -> {'model', 'state', 'fast'} for the panel
+        self.resolved = {}  # session -> {role: exact model or None} from the live catalog
         self.catalogs = {}  # route digest -> (expires, models)
         self.pending = set()
+        self.waiting = {}   # route digest -> {session: weakref(agent)} applied when the catalog arrives
 
     @staticmethod
     def state_id(key):
@@ -454,7 +486,7 @@ class Team:
         values = values if isinstance(values, dict) else {}
         return {k: values.get(k) is True for k in ('moa', 'delegate')}
 
-    def route_preview(self, route):
+    def route_preview(self, route, resolved=None):
         if not route:
             return None
         provider, model = route
@@ -462,8 +494,9 @@ class Team:
         if not found:
             return {'eligible': False, 'provider': provider, 'model': model}
         roles = choices(*found)
-        return {'eligible': True, 'provider': provider, 'model': model,
-                'roles': {r: (list(v) if v else ['main']) for r, v in roles.items()}}
+        return {'eligible': True, 'provider': provider, 'model': model, 'resolved': resolved is not None,
+                'roles': {r: {'families': list(v) if v else ['main'], 'model': (resolved or {}).get(r)}
+                          for r, v in roles.items()}}
 
     def remember(self, table, key, value):
         if len(table) >= 64 and key not in table:
@@ -490,50 +523,79 @@ class Team:
         with self.lock:
             recent = list(self.activity.get(key, ()))
             summary = dict(self.summaries.get(sid) or {})
-        return {'available': True, **self.flags(key), 'route': self.route_preview(route), 'activity': recent,
-                'summary': summary}
+            resolved = self.resolved.get(sid)
+        return {'available': True, **self.flags(key), 'route': self.route_preview(route, resolved),
+                'activity': recent, 'summary': summary}
 
-    def compression(self, session_id=''):
-        """Point the official compressor of this live session at a cheap same-subscription model.
-
-        Prepared, automatic and manual compaction all read `summary_model`; the request keeps the main
-        route's provider, endpoint and key. A user-set auxiliary.compression.model or the official
-        main-model fallback latch always wins. Catalogs are fetched off the turn path and cached."""
+    def turn_started(self, session_id=''):
+        """Once per turn: learn this session's route, resolve its team from the live catalog and point the
+        official compressor at a cheap same-subscription model. Never blocks the turn on the network."""
         agent = live_parent(session_id)
         if agent is None:
             return
         with self.lock:
             self.remember(self.routes, session_id, (agent.provider, agent.model))
+        if not classify(agent.provider, agent.model):
+            return self.note(session_id, None, 'official')
+        try:
+            rt = runtime(agent)
+        except Exception as exc:
+            return self.note(session_id, None, 'unverified',
+                             reason=str(exc) if isinstance(exc, Unavailable) else type(exc).__name__)
+        models = self.models(rt, session_id, agent)
+        if models is None:
+            return self.note(session_id, None, 'loading')
+        self.apply(session_id, agent, rt, models)
+
+    def models(self, rt, sid, agent):
+        """Cached catalog of this exact account, or None while the first fetch runs in the background."""
+        digest = hashlib.sha256(json.dumps([rt['provider'], rt['base_url'], rt['api_key']]).encode()).hexdigest()
+        with self.lock:
+            cached = self.catalogs.get(digest)
+            if cached is None:
+                try:
+                    self.waiting.setdefault(digest, {})[sid] = weakref.ref(agent)
+                except TypeError:
+                    pass
+            if (cached is None or cached[0] <= time.monotonic()) and digest not in self.pending:
+                self.pending.add(digest)
+                threading.Thread(target=self.fetch, args=(digest, rt), daemon=True, name='toolbox-catalog').start()
+        return cached[1] if cached else None
+
+    def apply(self, sid, agent, rt, models):
+        """Resolve every role to an exact model and set the compressor's summary model.
+
+        Prepared, automatic and manual compaction all read `summary_model`; the request keeps the main
+        route's provider, endpoint and key. A user-set auxiliary.compression.model, the official
+        main-model fallback latch and any model Toolbox did not set are left alone."""
+        if not models:
+            return self.note(sid, None, 'unverified', reason='catalog unavailable')
+        resolved = {}
+        for role in ROLES:
+            try:
+                resolved[role] = pick(rt['provider'], rt['model'], role, models)
+            except Unavailable:
+                resolved[role] = None
+        with self.lock:
+            self.remember(self.resolved, sid, resolved)
         try:
             from agent.context_compressor import ContextCompressor
             from hermes_cli.config import load_config_readonly
             cc = agent.context_compressor
-            if not isinstance(cc, ContextCompressor) or not classify(agent.provider, agent.model):
-                return self.note(session_id, None, 'official')
-            aux = ((load_config_readonly().get('auxiliary') or {}).get('compression') or {})
-            if aux.get('model') or getattr(cc, '_summary_model_fallen_back', False):
-                return self.note(session_id, cc.summary_model or None, 'official')
-            rt = runtime(agent)
-        except Exception as exc:
-            return self.note(session_id, None, 'unverified: ' + (str(exc) if isinstance(exc, Unavailable) else type(exc).__name__))
-        digest = hashlib.sha256(json.dumps([rt['provider'], rt['base_url'], rt['api_key']]).encode()).hexdigest()
-        import time
-        with self.lock:
-            cached = self.catalogs.get(digest)
-            fresh = cached and cached[0] > time.monotonic()
-            if not fresh and digest not in self.pending:
-                self.pending.add(digest)
-                threading.Thread(target=self.fetch, args=(digest, rt), daemon=True, name='toolbox-catalog').start()
-        if not cached:
-            return self.note(session_id, None, 'loading')
-        model = summary_model(rt['provider'], rt['model'], cached[1])
+            aux = (load_config_readonly().get('auxiliary') or {}).get('compression') or {}
+        except Exception:
+            return self.note(sid, None, 'official')
+        if not isinstance(cc, ContextCompressor) or aux.get('model') or getattr(cc, '_summary_model_fallen_back', False):
+            return self.note(sid, getattr(cc, 'summary_model', None) or None, 'official')
+        model = summary_model(rt['provider'], rt['model'], models)
         if model and cc.summary_model in ('', getattr(cc, '_toolbox_summary', None)):
             cc.summary_model = model
             cc._toolbox_summary = model
-            cc._toolbox_fast = self.fast_overrides(agent, rt, model, cached[1])
+            cc._toolbox_fast = self.fast_overrides(agent, rt, model, models)
             install_fast(cc)
-        self.note(session_id, cc.summary_model or None, 'cheap' if model and cc.summary_model == model else 'official',
-                  fast=bool(model and cc.summary_model == model and getattr(cc, '_toolbox_fast', None)))
+        ours = bool(model and cc.summary_model == model)
+        self.note(sid, cc.summary_model or None, 'cheap' if ours else 'official',
+                  fast=bool(ours and getattr(cc, '_toolbox_fast', None)))
 
     @staticmethod
     def fast_overrides(agent, rt, model, models):
@@ -547,7 +609,6 @@ class Team:
             return None
 
     def fetch(self, digest, rt):
-        import time
         try:
             models, ttl = catalog(rt, input_tokens=32768, output_tokens=8192), 1800
         except Exception:
@@ -555,24 +616,35 @@ class Team:
         with self.lock:
             self.remember(self.catalogs, digest, (time.monotonic() + ttl, models))
             self.pending.discard(digest)
+            waiters = self.waiting.pop(digest, {})
+        for sid, ref in waiters.items():  # sessions whose first turn arrived before the catalog
+            agent = ref()
+            try:
+                if agent is not None and runtime(agent) == rt:
+                    self.apply(sid, agent, rt, models)
+            except Exception:
+                pass
 
-    def note(self, sid, model, state, fast=False):
+    def note(self, sid, model, state, fast=False, reason=None):
         with self.lock:
-            self.remember(self.summaries, sid, {'model': model, 'state': state, 'fast': fast})
+            self.remember(self.summaries, sid, {'model': model, 'state': state, 'fast': fast, 'reason': reason})
 
-    def hint(self, session_id=''):
+    def hint(self, session_id='', history=None):
+        """The note for this turn: empty when the transcript already carries the current one."""
         agent = live_parent(session_id)
         if agent is None or 'subscription_team' not in (getattr(agent, 'valid_tool_names', None) or ()):
             return ''
         flags = self.flags(conversation_key(agent, session_id))
+        seen = last_hint(history)
         if not any(flags.values()) or not classify(agent.provider, agent.model):
-            return ''
+            return HINT_OFF if seen not in (None, HINT_OFF) else ''
         parts = [HINT_BASE]
         if flags['moa']:
             parts.append(HINT_MOA)
         if flags['delegate'] and 'delegate_task' in agent.valid_tool_names:
             parts.append(HINT_DELEGATE)
-        return ' '.join(parts)
+        wanted = ' '.join(parts)
+        return '' if seen == wanted else wanted
 
     def record(self, key, row):
         with self.lock:
@@ -595,7 +667,6 @@ class Team:
                 or any(not isinstance(t, dict) or set(t) - {'goal', 'context'} or not str(t.get('goal', '')).strip()
                        or not all(isinstance(v, str) and len(v) <= 12000 for v in t.values()) for t in tasks)):
             return json.dumps({'error': 'Give each task a goal and optional brief context; advise takes exactly one task.'})
-        import time
         started = time.monotonic()
         try:
             result = run(agent, role, tasks)

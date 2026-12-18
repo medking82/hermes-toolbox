@@ -1,8 +1,9 @@
-"""Hermes Toolbox 4. Short task-aware guidance, tool-result nudges and next-prompt suggestions.
+"""Hermes Toolbox. Same-subscription team (team.py), next-prompt suggestions and optional task guidance.
 
 Design rules:
-- Guidance only adds help. It never restricts tools, permissions, delegation or answer length.
-- Simple messages get nothing. One short block per turn at most.
+- Give the main model capabilities and let it decide. Nothing here restricts tools, permissions,
+  delegation or answer length.
+- Simple messages get nothing. A note already in the transcript is not repeated.
 - Optional failures stay in the status panel, never in the model's context.
 """
 # No context engine is exported: the official ContextCompressor owns compaction (prepared, in-place,
@@ -15,7 +16,7 @@ import re
 import threading
 import time
 
-VERSION = '5.2.0'
+VERSION = '5.3.0'
 PRESETS = ('off', 'smart', 'deep')
 DEFAULTS = {'preset': 'off', 'neo': True, 'ai': False}
 STATE_KEY = 'settings_v4'
@@ -85,7 +86,7 @@ def official_summary(cfg):
     return {
         'moa': {'presets': presets, 'default': moa.get('default_preset') or 'default', 'configured': 'moa' in cfg},
         'delegation': {'backend': section(cfg, 'delegation').get('backend') or 'default'},
-        'compression': {'engine': ctx.get('engine') or 'compressor', 'sameAccount': ctx.get('same_account') is True,
+        'compression': {'engine': ctx.get('engine') or 'compressor',
                         'prepareAhead': comp.get('prepare_ahead', True) is not False,
                         'enabled': comp.get('enabled', True) is not False,
                         'model': slot(aux) if aux.get('model') else None, 'provider': aux.get('provider') or 'auto'},
@@ -246,6 +247,10 @@ class Toolbox:
             return {'available': True, 'error': type(exc).__name__}
         return self.official({}, session_id=session_id)
 
+    def official_neo(self):
+        """Hermes' own next-prompt ghost text is on: Toolbox stays quiet instead of showing a second guess."""
+        return section(self.read_official(), 'display').get('prompt_suggestions') is True
+
     # settings ---------------------------------------------------------------
     def config(self):
         try:
@@ -269,7 +274,7 @@ class Toolbox:
                     return {'available': True, 'error': 'invalid', **cfg, 'version': VERSION}
                 cfg[name] = value
                 self.ctx.state.set(STATE_KEY, cfg)
-        return {'available': True, **cfg, 'version': VERSION}
+        return {'available': True, **cfg, 'officialNeo': self.official_neo(), 'version': VERSION}
 
     def status(self, params, *, session_id=None, **_):
         with self.lock:
@@ -293,11 +298,11 @@ class Toolbox:
         collab = ''
         if self.team is not None and not parent_session_id:
             try:
-                self.team.compression(session_id)
+                self.team.turn_started(session_id)
             except Exception:
                 pass
             try:
-                collab = self.team.hint(session_id)
+                collab = self.team.hint(session_id, conversation_history)
             except Exception:
                 collab = ''
         cfg = self.config()
@@ -351,7 +356,7 @@ class Toolbox:
     def end(self, *, session_id='', turn_id=None, assistant_response=None, user_message=None, **_):
         if not session_id or not isinstance(assistant_response, str) or not assistant_response.strip():
             return
-        if not self.config()['neo']:
+        if not self.config()['neo'] or self.official_neo():
             return
         with self.lock:
             self.remember(self.neo, session_id, {
@@ -362,6 +367,8 @@ class Toolbox:
         cfg = self.config()
         with self.lock:
             item = self.neo.get(session_id or '')
+            if self.official_neo():
+                return {'status': 'official'}
             if not cfg['neo'] or not item or time.monotonic() - item['at'] > 600:
                 return {'status': 'waiting'}
             if item['result']:
