@@ -1,0 +1,211 @@
+"""Offline contracts for same-subscription collaboration (team.py); no provider traffic."""
+import importlib.util
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('hermes_toolbox_t', ROOT / '__init__.py', submodule_search_locations=[str(ROOT)])
+pkg = importlib.util.module_from_spec(spec)
+sys.modules['hermes_toolbox_t'] = pkg
+spec.loader.exec_module(pkg)
+team = sys.modules['hermes_toolbox_t.team']
+
+CODEX_CAT = {'gpt-6.3-astra': True, 'gpt-6.2-sol': True, 'gpt-6.1-terra': True, 'gpt-6.0-terra': True,
+             'gpt-6.1-terra-1m': True, 'gpt-6-luna': False}
+CLAUDE_CAT = {'claude-mythos-5-2': False, 'claude-fable-5-2': False, 'claude-opus-5-5': False,
+              'claude-sonnet-5-5': False, 'claude-sonnet-5-0': False, 'claude-haiku-5-5': False}
+MAGPIE_CAT = {'codex/gpt-6.3-astra': False, 'codex/gpt-6.2-sol': False, 'codex/gpt-6.1-terra': False,
+              'claude/claude-opus-5-5': False, 'claude/claude-sonnet-5-5': False, 'claude/claude-haiku-5-5': False,
+              'claude/claude-mythos-5-2': False}
+
+
+class State(dict):
+    def set(self, k, v):
+        self[k] = json.loads(json.dumps(v))
+
+
+class Routing(unittest.TestCase):
+    def test_classify(self):
+        self.assertEqual(team.classify('openai-codex', 'gpt-6.2-sol'), ('openai-codex', 'sol'))
+        self.assertEqual(team.classify('anthropic', 'claude-opus-5-5'), ('anthropic', 'opus'))
+        self.assertEqual(team.classify('magpie', 'claude/claude-sonnet-5-5'), ('anthropic', 'sonnet'))
+        self.assertEqual(team.classify('custom', 'group/athena'), ('openai-codex', None))
+        for bad in (('nous', 'upstage/solar'), ('magpie', 'deepseek/deepseek-v4-pro'), ('openai-codex', 'gpt-6-beta')):
+            self.assertIsNone(team.classify(*bad), bad)
+
+    def test_tier_above(self):
+        pick = team.pick
+        self.assertEqual(pick('openai-codex', 'gpt-6.1-terra', 'advise', CODEX_CAT), 'gpt-6.2-sol')
+        self.assertEqual(pick('openai-codex', 'gpt-6.2-sol', 'advise', CODEX_CAT), 'gpt-6.3-astra')
+        self.assertEqual(pick('openai-codex', 'gpt-6.3-astra', 'advise', CODEX_CAT), 'gpt-6.3-astra', 'Astra asks Astra')
+        self.assertEqual(pick('anthropic', 'claude-sonnet-5-5', 'advise', CLAUDE_CAT), 'claude-opus-5-5')
+        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'advise', CLAUDE_CAT), 'claude-mythos-5-2')
+        self.assertEqual(pick('anthropic', 'claude-mythos-5-2', 'advise', CLAUDE_CAT), 'claude-fable-5-2', 'peer first')
+        no_mythos = {k: v for k, v in CLAUDE_CAT.items() if 'mythos' not in k}
+        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'advise', no_mythos), 'claude-fable-5-2')
+        with self.assertRaises(team.Unavailable):  # no tier skipping
+            pick('anthropic', 'claude-haiku-5-5', 'advise', {'claude-haiku-5-5': False, 'claude-opus-5-5': False})
+
+    def test_worker_roles_newest_same_subscription(self):
+        pick = team.pick
+        self.assertEqual(pick('openai-codex', 'gpt-6.3-astra', 'research', CODEX_CAT), 'gpt-6.1-terra', 'newest, no -1m variant')
+        self.assertEqual(pick('openai-codex', 'gpt-6.3-astra', 'analyze', CODEX_CAT), 'gpt-6.2-sol')
+        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'research', CLAUDE_CAT), 'claude-haiku-5-5')
+        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'implement', CLAUDE_CAT), 'claude-sonnet-5-5')
+        self.assertEqual(pick('openai-codex', 'gpt-6.2-sol', 'review', CODEX_CAT), 'gpt-6.2-sol', 'review = main')
+        with self.assertRaises(team.Unavailable):
+            pick('openai-codex', 'gpt-7-sol', 'review', CODEX_CAT)
+
+    def test_magpie_keeps_prefix_and_family(self):
+        pick = team.pick
+        self.assertEqual(pick('magpie', 'claude/claude-opus-5-5', 'research', MAGPIE_CAT), 'claude/claude-haiku-5-5')
+        self.assertEqual(pick('magpie', 'codex/gpt-6.2-sol', 'research', MAGPIE_CAT), 'codex/gpt-6.1-terra')
+        self.assertEqual(pick('magpie', 'group/athena', 'advise', MAGPIE_CAT), 'codex/gpt-6.3-astra')
+        self.assertEqual(pick('magpie', 'group/themis', 'advise', MAGPIE_CAT), 'claude/claude-mythos-5-2')
+        self.assertEqual(pick('magpie', 'group/themis', 'research', MAGPIE_CAT), 'claude/claude-haiku-5-5')
+
+
+def agent(**kw):
+    base = dict(session_id='s1', provider='openai-codex', model='gpt-6.2-sol', _delegate_depth=0,
+                _persist_disabled=False, valid_tool_names={'subscription_team', 'delegate_task'})
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+class Surface(unittest.TestCase):
+    def setUp(self):
+        self.ctx = SimpleNamespace(state=State())
+        self.team = team.Team(self.ctx)
+        self.live = agent()
+        patches = [patch.object(team, 'live_parent', lambda sid: self.live if sid == 's1' else None),
+                   patch.object(team, 'session_agent', lambda sid: self.live if sid == 's1' else None),
+                   patch.object(team, 'conversation_key', lambda a=None, sid='': 'conv1' if a is not None else sid)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def control(self, **kw):
+        return self.team.control(kw, session_id='s1')
+
+    def test_switches_default_off_and_no_hint(self):
+        r = self.control()
+        self.assertEqual((r['moa'], r['delegate']), (False, False))
+        self.assertTrue(r['route']['eligible'])
+        self.assertEqual(r['route']['roles']['research'], ['terra'])
+        self.assertEqual(self.team.hint('s1'), '', 'switches off -> nothing injected')
+
+    def test_hint_follows_switches(self):
+        self.control(name='moa', value=True)
+        hint = self.team.hint('s1')
+        self.assertIn('role=advise', hint)
+        self.assertNotIn('implement for bounded edits', hint)
+        self.control(name='delegate', value=True)
+        self.assertIn('implement for bounded edits', self.team.hint('s1'))
+        for banned in ('grants no tools', 'Continue locally', 'Keep the answer concise'):
+            self.assertNotIn(banned, self.team.hint('s1'))
+        self.assertEqual(self.control(name='moa', value='yes')['error'], 'invalid')
+        self.live = agent(provider='nous', model='upstage/solar')
+        self.assertEqual(self.team.hint('s1'), '', 'non-subscription route gets no hint')
+
+    def test_invoke_gating_and_success(self):
+        call = lambda role, tasks: json.loads(self.team.invoke({'role': role, 'tasks': tasks}, session_id='s1'))
+        self.assertIn('not enabled', call('advise', [{'goal': 'q'}])['error'])
+        self.control(name='moa', value=True)
+        self.assertIn('exactly one task', call('advise', [{'goal': 'a'}, {'goal': 'b'}])['error'])
+        self.assertIn('not enabled', call('research', [{'goal': 'x'}])['error'], 'delegation switch is separate')
+        with patch.object(team, 'run', lambda a, role, tasks: json.dumps({'advisor': 'gpt-6.3-astra', 'guidance': 'g'})):
+            self.assertEqual(call('advise', [{'goal': 'why?'}])['advisor'], 'gpt-6.3-astra')
+        with patch.object(team, 'run', side_effect=team.Unavailable('Codex allowance unavailable or unknown')):
+            err = call('advise', [{'goal': 'why?'}])['error']
+        self.assertIn('allowance', err)
+        activity = self.control()['activity']
+        self.assertEqual([(a['role'], a['ok']) for a in activity], [('advise', True), ('advise', False)])
+        self.assertEqual(activity[0]['model'], 'gpt-6.3-astra')
+
+    def test_run_validates_and_binds_route(self):
+        rt = dict(provider='openai-codex', model='gpt-6.2-sol', api_key='k', base_url=team.ENDPOINTS['openai-codex'],
+                  api_mode='codex_responses')
+        seen = {}
+        with patch.object(team, 'runtime', lambda a: dict(rt)), \
+             patch.object(team, 'catalog', lambda r, **kw: CODEX_CAT), \
+             patch.object(team, 'validate_route', lambda role, exp: seen.setdefault('route', (role, exp))), \
+             patch.object(team, 'delegate', lambda a, r, model, role, tasks, fast: json.dumps({'model': model, 'fast': fast})), \
+             patch('agent.subagents.tuning.task_service_tier', lambda w, c, a: {'request_overrides': {'tier': w}}):
+            out = json.loads(team.run(self.live, 'research', [{'goal': 'find tests'}]))
+        self.assertEqual(out, {'model': 'gpt-6.1-terra', 'fast': {'tier': 'fast'}})
+        self.assertEqual(seen['route'], ('research', {'provider': 'openai-codex', 'model': 'gpt-6.1-terra',
+                                                      'fallback_providers': [], 'service_tier': 'fast'}))
+
+
+class Compression(unittest.TestCase):
+    def test_summary_model_same_subscription_cheapest(self):
+        self.assertEqual(team.summary_model('openai-codex', 'gpt-6.3-astra', CODEX_CAT), 'gpt-6.1-terra')
+        self.assertEqual(team.summary_model('anthropic', 'claude-opus-5-5', CLAUDE_CAT), 'claude-haiku-5-5')
+        self.assertEqual(team.summary_model('magpie', 'claude/claude-opus-5-5', MAGPIE_CAT), 'claude/claude-haiku-5-5')
+        self.assertEqual(team.summary_model('custom', 'group/athena', MAGPIE_CAT), 'codex/gpt-6.1-terra')
+        self.assertIsNone(team.summary_model('nous', 'upstage/solar', CODEX_CAT))
+        self.assertIsNone(team.summary_model('anthropic', 'claude-opus-5-5', {'claude-opus-5-5': False}), 'no haiku -> official')
+
+    def setUp(self):
+        from agent.context_compressor import ContextCompressor
+        self.cc = ContextCompressor.__new__(ContextCompressor)
+        self.cc.summary_model = ''
+        self.live = agent(provider='openai-codex', model='gpt-6.3-astra', context_compressor=self.cc)
+        self.team = team.Team(SimpleNamespace(state=State()))
+        rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k', base_url='u', api_mode='codex_responses')
+        for p in (patch.object(team, 'live_parent', lambda sid: self.live), patch.object(team, 'runtime', lambda a: dict(rt)),
+                  patch.object(team, 'catalog', lambda r, **kw: CODEX_CAT),
+                  patch('hermes_cli.config.load_config_readonly', lambda: self.cfg)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.cfg = {}
+
+    def turn(self):
+        self.team.compression('s1')
+        for t in list(__import__('threading').enumerate()):
+            if t.name == 'toolbox-catalog':
+                t.join(2)
+
+    def test_sets_summary_model_after_background_catalog(self):
+        self.turn()
+        self.assertEqual(self.team.summaries['s1']['state'], 'loading')
+        self.assertEqual(self.cc.summary_model, '', 'first turn never blocks on the catalog')
+        self.turn()
+        self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra')
+        self.assertEqual(self.team.summaries['s1'], {'model': 'gpt-6.1-terra', 'state': 'cheap'})
+
+    def test_respects_user_model_and_official_fallback(self):
+        self.cfg = {'auxiliary': {'compression': {'model': 'my-model'}}}
+        self.turn(); self.turn()
+        self.assertEqual(self.cc.summary_model, '')
+        self.cfg = {}
+        self.cc._summary_model_fallen_back = True
+        self.turn()
+        self.assertEqual(self.cc.summary_model, '', 'official main-model fallback latch wins')
+        self.cc._summary_model_fallen_back = False
+        self.cc.summary_model = 'user-picked'
+        self.turn()
+        self.assertEqual(self.cc.summary_model, 'user-picked', 'never overwrite a model Toolbox did not set')
+
+
+class PanelRoute(unittest.TestCase):
+    def test_route_from_session_info_when_agent_not_resident(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        with patch.object(team, 'session_agent', lambda sid: None), \
+             patch.object(team, 'session_route', lambda sid: ('anthropic', 'claude-opus-5-5')):
+            r = t.control({}, session_id='s1')
+        self.assertEqual(r['route']['roles'], {'advise': ['mythos', 'fable'], 'research': ['haiku'],
+                                               'implement': ['sonnet'], 'analyze': ['sonnet'], 'review': ['main']})
+        t.routes['s2'] = ('openai-codex', 'gpt-6.2-sol')
+        with patch.object(team, 'session_agent', lambda sid: None), patch.object(team, 'session_route', lambda sid: None):
+            r = t.control({}, session_id='s2')
+        self.assertEqual(r['route']['roles']['advise'], ['astra'])
+        self.assertEqual(r['route']['roles']['analyze'], ['sol'])
+
+
+if __name__ == '__main__':
+    unittest.main()
