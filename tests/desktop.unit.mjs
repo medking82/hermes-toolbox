@@ -22,7 +22,7 @@ globalThis.__sdk = {
     composer: { getDraft: async () => draft, insertText: async (_s, t, o) => { inserted = t; insertMode = o?.mode; return true } },
     request: async (method, params) => {
       calls.push([method, params])
-      if (method.endsWith('.settings')) { if (params.name) backend[params.name] = params.value; return { available: true, ...backend, version: '5.1.0' } }
+      if (method.endsWith('.settings')) { if (params.name) backend[params.name] = params.value; return { available: true, ...backend, version: '5.2.0' } }
       if (method === 'plugin.hermes-toolbox.status') return { available: true, kinds: ['code'], nudges: ['edit'] }
       if (method.endsWith('.predict')) return { status: 'local', intent: 'verify' }
       if (method.endsWith('.official')) return { available: true,
@@ -34,7 +34,7 @@ globalThis.__sdk = {
       if (method === 'plugin.hermes-toolbox.team') { if (params.name) teamFlags[params.name] = params.value
         return { available: true, ...teamFlags, route: { eligible: true, provider: 'openai-codex', model: 'gpt-6.2-sol',
           roles: { advise: ['astra'], research: ['terra'], implement: ['terra'], analyze: ['sol'], review: ['main'] } },
-          activity: [{ role: 'advise', ok: true, model: 'gpt-6.3-astra', ms: 3100 }], summary: { model: 'gpt-6.1-terra', state: 'cheap' } } }
+          activity: [{ role: 'advise', ok: true, model: 'gpt-6.3-astra', ms: 3100 }], summary: { model: 'gpt-6.1-terra', state: 'cheap', fast: true } } }
       if (method === 'delegation.status') return { active: [{}], max_concurrent_children: 3 }
       if (method === 'session.toolbox_status') return { protocol: 1, committed: 4, hits: 3, summary_model: 'haiku' }
       throw new Error('unknown ' + method)
@@ -65,7 +65,7 @@ plugin.register({
   storage: { get: (k, d) => storage.has(k) ? storage.get(k) : d, set: (k, v) => storage.set(k, v) },
 })
 await new Promise(r => setTimeout(r, 20))
-assert.equal(plugin.version, '5.1.0')
+assert.equal(plugin.version, '5.2.0')
 assert.deepEqual(regs.map(r => r.id).sort(), ['next', 'reading', 'team'])
 assert.ok(calls.some(([m]) => m === 'plugin.hermes-toolbox.settings'), 'loads settings on start')
 
@@ -98,7 +98,7 @@ draft = 'review the plan'
 await act(async () => { root.render(React.createElement(pages[0].render)) })
 await act(async () => { await new Promise(r => setTimeout(r, 30)) })
 const text = document.body.textContent
-for (const s of ['同订阅协作（本对话）', 'MoA 顾问 [off]', '智能委派 [off]', '顾问 astra', '检索 terra', '复核 主模型', '最近调用: 顾问 gpt-6.3-astra 3100ms', 'MoA 多模型', 'magpie:claude/opus', '本条用 MoA', '运行中子代理 1', '并发上限 3', '压缩模型（本对话）: gpt-6.1-terra · 同订阅便宜模型', 'context.engine 仍是 hermes-toolbox', '预压缩: 开', '75.0% (3/4)', 'haiku'])
+for (const s of ['同订阅协作（本对话）', 'MoA 顾问 [off]', '智能委派 [off]', '顾问 astra', '检索 terra', '复核 主模型', '最近调用: 顾问 gpt-6.3-astra 3100ms', 'MoA 多模型', 'magpie:claude/opus', '本条用 MoA', '运行中子代理 1', '并发上限 3', '压缩模型（本对话）: gpt-6.1-terra Fast · 同订阅便宜模型', 'context.engine 仍是 hermes-toolbox', '预压缩: 开', '75.0% (3/4)', 'haiku'])
   assert.ok(text.includes(s), 'official block shows ' + s + '\n' + text)
 const moaToggle = document.querySelector('[data-toggle="MoA 顾问"]')
 await act(async () => { moaToggle.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); await new Promise(r => setTimeout(r, 10)) })

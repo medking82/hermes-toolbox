@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.1.0'
+const version = '5.2.0'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'],
@@ -148,7 +148,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       h(ToggleRow, { wide: true, label: t('teamMoa'), description: t('teamMoaHelp'), checked: data.moa, onChange: v => flip('moa', v) }),
       h(ToggleRow, { wide: true, label: t('teamDel'), description: t('teamDelHelp'), checked: data.delegate, onChange: v => flip('delegate', v) }),
       roles && h('small', { style: muted }, roles),
-      data.summary?.state && h('small', { style: muted }, t('summary') + ': ' + (data.summary.model ? data.summary.model + ' · ' : '') +
+      data.summary?.state && h('small', { style: muted }, t('summary') + ': ' + (data.summary.model ? data.summary.model + (data.summary.fast ? ' Fast' : '') + ' · ' : '') +
         t('s_' + (data.summary.state.startsWith('unverified') ? 'unverified' : data.summary.state))),
       h('small', { style: muted }, t('teamOff')),
       data.activity?.length > 0 && h('small', { style: muted }, t('recent') + ': ' + data.activity.slice(-4).map(a =>

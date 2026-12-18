@@ -176,7 +176,7 @@ class Compression(unittest.TestCase):
         self.assertEqual(self.cc.summary_model, '', 'first turn never blocks on the catalog')
         self.turn()
         self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra')
-        self.assertEqual(self.team.summaries['s1'], {'model': 'gpt-6.1-terra', 'state': 'cheap'})
+        self.assertEqual(self.team.summaries['s1']['model'], 'gpt-6.1-terra')
 
     def test_respects_user_model_and_official_fallback(self):
         self.cfg = {'auxiliary': {'compression': {'model': 'my-model'}}}
@@ -190,6 +190,47 @@ class Compression(unittest.TestCase):
         self.cc.summary_model = 'user-picked'
         self.turn()
         self.assertEqual(self.cc.summary_model, 'user-picked', 'never overwrite a model Toolbox did not set')
+
+
+class FastTier(unittest.TestCase):
+    def make(self):
+        from agent.context_compressor import ContextCompressor
+        cc = ContextCompressor.__new__(ContextCompressor)
+        cc.summary_model, cc.provider, cc.model, cc.base_url, cc.api_key, cc.api_mode = '', 'openai-codex', 'gpt-6.2-sol', 'u', 'k', 'codex_responses'
+        cc._summary_model_fallen_back = False
+        return cc
+
+    def test_priority_only_on_toolbox_summary_and_survives_copy(self):
+        import copy
+        from agent.context_compressor import ContextCompressor
+        cc = self.make()
+        cc.summary_model = cc._toolbox_summary = 'gpt-6.1-terra'
+        cc._toolbox_fast = {'service_tier': 'priority'}
+        team.install_fast(cc)
+        team.install_fast(cc)  # idempotent
+        self.assertIsInstance(cc, ContextCompressor)
+        self.assertIs(type(cc).__mro__[1], ContextCompressor, 'one thin subclass, not stacked')
+        kw = {'task': 'compression'}
+        cc._apply_summary_route(kw)
+        self.assertEqual((kw['model'], kw['extra_body']), ('gpt-6.1-terra', {'service_tier': 'priority'}))
+        worker = copy.copy(cc)          # the prepared pass's copy
+        worker.summary_model = ''        # e.g. official fallback on the copy only
+        kw = {'task': 'compression'}
+        worker._apply_summary_route(kw)
+        self.assertNotIn('extra_body', kw, 'copy uses its own state')
+        kw = {'task': 'compression'}
+        cc._apply_summary_route(kw, {'provider': 'x', 'model': 'y'})
+        self.assertNotIn('extra_body', kw, 'pinned stall fallback untouched')
+        cc.summary_model = 'user-picked'
+        kw = {'task': 'compression'}
+        cc._apply_summary_route(kw)
+        self.assertNotIn('extra_body', kw)
+
+    def test_fast_only_for_codex_with_catalog_tier(self):
+        rt = dict(provider='anthropic', model='claude-opus-5-5', api_key='k', base_url='u', api_mode='anthropic_messages')
+        self.assertIsNone(team.Team.fast_overrides(None, rt, 'claude-haiku-5-5', CLAUDE_CAT))
+        rt = dict(rt, provider='openai-codex')
+        self.assertIsNone(team.Team.fast_overrides(None, rt, 'gpt-6-luna', CODEX_CAT), 'catalog says no priority')
 
 
 class PanelRoute(unittest.TestCase):

@@ -393,6 +393,31 @@ def session_route(sid):
 CHEAP = {CODEX: 'terra', CLAUDE: 'haiku'}
 
 
+_FAST_CLASSES = {}
+
+
+def install_fast(cc):
+    """Add the Codex priority tier to summary calls on this compressor only (prepared, automatic, manual).
+
+    Done by giving this one instance a thin subclass, so the background pass's copy.copy() keeps the
+    override with the right `self`. Applies only while the summary model is the one Toolbox set; a
+    pinned stall-fallback route or the official main-model fallback is left untouched."""
+    base = type(cc)
+    if getattr(base, '_toolbox_fast_class', False):
+        return
+    cls = _FAST_CLASSES.get(base)
+    if cls is None:
+        def _apply_summary_route(self, call_kwargs, pinned=None):
+            base._apply_summary_route(self, call_kwargs, pinned)
+            fast = getattr(self, '_toolbox_fast', None)
+            if (fast and not pinned and self.summary_model and self.summary_model == getattr(self, '_toolbox_summary', None)
+                    and call_kwargs.get('model') == self.summary_model):
+                call_kwargs['extra_body'] = {**(call_kwargs.get('extra_body') or {}), **fast}
+        cls = _FAST_CLASSES[base] = type(base.__name__, (base,), {
+            '_apply_summary_route': _apply_summary_route, '_toolbox_fast_class': True, '__module__': base.__module__})
+    cc.__class__ = cls
+
+
 def summary_model(provider, main, models):
     """Cheapest same-subscription summary model for this main route, or None (official default)."""
     found = classify(provider, main)
@@ -505,7 +530,21 @@ class Team:
         if model and cc.summary_model in ('', getattr(cc, '_toolbox_summary', None)):
             cc.summary_model = model
             cc._toolbox_summary = model
-        self.note(session_id, cc.summary_model or None, 'cheap' if model and cc.summary_model == model else 'official')
+            cc._toolbox_fast = self.fast_overrides(agent, rt, model, cached[1])
+            install_fast(cc)
+        self.note(session_id, cc.summary_model or None, 'cheap' if model and cc.summary_model == model else 'official',
+                  fast=bool(model and cc.summary_model == model and getattr(cc, '_toolbox_fast', None)))
+
+    @staticmethod
+    def fast_overrides(agent, rt, model, models):
+        """Codex priority tier for the summary model when this account's catalog offers it, else None."""
+        if rt['provider'] != CODEX or not models.get(model):
+            return None
+        try:
+            from agent.subagents.tuning import task_service_tier
+            return task_service_tier('fast', {**rt, 'model': model}, agent)['request_overrides'] or None
+        except Exception:
+            return None
 
     def fetch(self, digest, rt):
         import time
@@ -517,9 +556,9 @@ class Team:
             self.remember(self.catalogs, digest, (time.monotonic() + ttl, models))
             self.pending.discard(digest)
 
-    def note(self, sid, model, state):
+    def note(self, sid, model, state, fast=False):
         with self.lock:
-            self.remember(self.summaries, sid, {'model': model, 'state': state})
+            self.remember(self.summaries, sid, {'model': model, 'state': state, 'fast': fast})
 
     def hint(self, session_id=''):
         agent = live_parent(session_id)
