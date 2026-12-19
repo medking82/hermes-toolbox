@@ -84,7 +84,7 @@ const text = where => document.getElementById(where).textContent
 const sw = (where, label) => document.querySelector(`#${where} [role=switch][aria-label="${label}"]`)
 const turn = async (ms = 40) => { await act(async () => { state.busy.set(true); state.busy.set(false) }); await tick(ms) }
 
-assert.equal(plugin.version, '5.3.0')
+assert.equal(plugin.version, '5.4.0')
 assert.deepEqual(regs.map(r => r.id).sort(), ['next', 'reading', 'team'])
 await tick()
 
@@ -132,7 +132,7 @@ const page = await mount('page', pages[0].render)
 await tick(40)
 for (const s of ['本对话的团队', '两个开关都关着时不往对话加任何内容', '下一句建议 [on]', '任务指引', '不加任何指引',
   'Hermes 自带的功能', 'default：由 openrouter:claude-opus-4.8 作答，2 个参考模型', '普通子代理用的模型', '运行中 1 个，最多同时 3 个',
-  'context.engine 还写着 hermes-toolbox', '预压缩开', '未指定，由团队按对话选', '外观', 'Hermes Toolbox 5.3.0'])
+  'context.engine 还写着 hermes-toolbox', '预压缩开', '未指定，由团队按对话选', '外观', 'Hermes Toolbox 5.4.0'])
   assert.ok(text('page').includes(s), 'settings page shows ' + s + '\n' + text('page'))
 const seg = label => [...document.querySelectorAll('#page [role=group] button')].find(b => b.textContent === label)
 await click(seg('智能'))

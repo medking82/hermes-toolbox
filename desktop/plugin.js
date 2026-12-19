@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.3.0'
+const version = '5.4.0'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],
@@ -15,6 +15,10 @@ const L = {
   moa: ['Advisor', 'MoA 顾问', 'MoA 顧問'],
   moaHelp: ['A second opinion from the tier above when the main model is stuck.', '主模型卡住时，向上一级模型要第二意见。', '主模型卡住時，向上一級模型要第二意見。'],
   delegate: ['Delegation', '智能委派', '智慧委派'],
+  byDefault: ['On by default for this agent', '此智能体默认开启', '此智慧體預設開啟'],
+  byDefaultHelp: ['Applies to chats that never set their own switch, including group chats and Kanban workers. Those two need a Hermes restart to get the tool.',
+    '用于没有单独设置过开关的对话，包括群聊和看板任务。群聊和看板要重启 Hermes 后才有这个工具。',
+    '用於沒有單獨設定過開關的對話，包括群聊和看板任務。群聊和看板要重新啟動 Hermes 後才有這個工具。'],
   delegateHelp: ['Independent subtasks go to cheaper models; review stays on the main model.', '独立子任务交给更便宜的模型，复核仍用主模型。', '獨立子任務交給更便宜的模型，複核仍用主模型。'],
   r_advise: ['Advise', '顾问', '顧問'], r_research: ['Research', '检索', '檢索'], r_implement: ['Implement', '执行', '執行'],
   r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'], r_summary: ['Compression', '压缩', '壓縮'],
@@ -22,9 +26,9 @@ const L = {
   s_loading: ['reading the model list', '正在读取模型目录', '正在讀取模型目錄'],
   s_official: ['Hermes default', 'Hermes 默认', 'Hermes 預設'],
   s_unverified: ['account not verified, Hermes default', '账号无法核实，用 Hermes 默认', '帳號無法核實，用 Hermes 預設'],
-  notEligible: ['This model is not on a subscription route, so there is no team. Use direct Codex or Claude, or Magpie codex/, claude/, Athena or Themis.',
-    '当前模型不走订阅路由，没有可用团队。请用直连 Codex、Claude，或 Magpie 的 codex/、claude/、Athena、Themis。',
-    '目前模型不走訂閱路由，沒有可用團隊。請用直連 Codex、Claude，或 Magpie 的 codex/、claude/、Athena、Themis。'],
+  notEligible: ['This model is not on a subscription route, so there is no team. Use direct Codex or Claude, or Magpie codex/, claude/, agy-cli/, Athena or Themis.',
+    '当前模型不走订阅路由，没有可用团队。请用直连 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。',
+    '目前模型不走訂閱路由，沒有可用團隊。請用直連 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。'],
   noChat: ['Open a chat to set its team.', '打开一个对话后在这里设置它的团队。', '開啟一個對話後在這裡設定它的團隊。'],
   last: ['Last call', '上次调用', '上次呼叫'], failed: ['failed', '失败', '失敗'], sec: ['s', '秒', '秒'],
   saveFailed: ['Could not save. Try again.', '没保存上，请再试一次。', '沒儲存上，請再試一次。'],
@@ -126,13 +130,14 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       if (!disposed && host.state.focusedSessionId.get() === sid && r?.available) update({ team: { sid, ...r }, teamError: false })
     } catch {}
   }
-  async function flip(name, value) {
+  async function flip(name, value, scope = 'chat') {
     const before = state.team
     if (!before) return
-    update({ team: { ...before, [name]: value }, teamError: false })  // answer the tap at once, then confirm
+    const next = scope === 'profile' ? { defaults: { ...before.defaults, [name]: value } } : { [name]: value }
+    update({ team: { ...before, ...next }, teamError: false })  // answer the tap at once, then confirm
     const mine = () => state.team?.sid === before.sid
     try {
-      const r = await call('team', { name, value })
+      const r = await call('team', scope === 'profile' ? { name, value, scope } : { name, value })
       if (!r?.available || r.error) throw new Error('refused')
       if (mine()) update({ team: { sid: before.sid, ...r } })
     } catch { if (mine()) update({ team: before, teamError: true }) }
@@ -159,7 +164,9 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
     const toggle = (name, label, help) => h('div', { style: stack(2) },
       h('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, ...heading } }, label,
         h(Switch, { size: 'xs', checked: !!data[name], disabled: !ok, 'aria-label': label, onCheckedChange: v => flip(name, v) })),
-      explain && h('span', { style: quiet }, help))
+      explain && h('span', { style: quiet }, help),
+      explain && data.defaults && h('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, ...quiet } }, t('byDefault'),
+        h(Switch, { size: 'xs', checked: !!data.defaults[name], 'aria-label': `${label}: ${t('byDefault')}`, onCheckedChange: v => flip(name, v, 'profile') })))
     const s = data.summary || {}, last = data.activity?.at(-1)
     const summaryNote = s.state === 'cheap' ? (s.fast ? 'Fast' : '') : s.state ? t('s_' + s.state) : ''
     return h('div', { style: stack(12) },
@@ -175,6 +182,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       ok && s.state && h('div', { role: 'list', title: s.reason || undefined }, line('summary', true, s.model || '', summaryNote)),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
         (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + `${(last.ms / 1000).toFixed(1)} ${t('sec')}`),
+      explain && data.defaults && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('byDefaultHelp')),
       teamError && h('p', { role: 'alert', style: { ...quiet, margin: 0 } }, t('saveFailed')))
   }
   function Team() {

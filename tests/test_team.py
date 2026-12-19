@@ -98,6 +98,26 @@ class Surface(unittest.TestCase):
         self.assertEqual(r['route']['roles']['research'], {'families': ['terra'], 'model': None})
         self.assertEqual(self.team.hint('s1'), '', 'switches off -> nothing injected')
 
+    def test_profile_default_applies_until_the_chat_sets_its_own(self):
+        r = self.control(name='moa', value=True, scope='profile')
+        self.assertEqual((r['defaults'], r['moa'], r['delegate']), ({'moa': True, 'delegate': False}, True, False))
+        self.assertIn('role=advise', self.team.hint('s1'), 'a chat with no record follows the profile default')
+        self.control(name='moa', value=False)
+        self.assertFalse(self.control()['moa'], 'the chat\'s own switch wins')
+        self.assertTrue(self.control()['defaults']['moa'])
+        self.assertEqual(self.team.flags(''), {'moa': False, 'delegate': False}, 'no conversation, no team')
+        self.assertEqual(self.control(name='moa', value=True, scope='all')['error'], 'invalid')
+
+    def test_tool_surface_follows_the_profile_default(self):
+        def registered(state):
+            seen = {}
+            ctx = SimpleNamespace(state=state, register_rpc=lambda *a, **k: None,
+                                  register_tool=lambda **k: seen.update(k))
+            team.register(ctx)
+            return seen['toolset'], tuple(seen['default_platforms'])
+        self.assertEqual(registered(State()), ('desktop_ui', ('desktop',)))
+        self.assertEqual(registered(State({team.DEFAULT_KEY: {'delegate': True}})), ('subscription_team', ()))
+
     def test_hint_follows_switches(self):
         self.control(name='moa', value=True)
         hint = self.team.hint('s1')
@@ -284,6 +304,37 @@ class PanelRoute(unittest.TestCase):
             r = t.control({}, session_id='s2')
         self.assertEqual(r['route']['roles']['advise']['families'], ['astra'])
         self.assertEqual(r['route']['roles']['analyze']['families'], ['sol'])
+
+
+AGY_MAGPIE_CAT = {
+    'agy-cli/gemini-4-carbon': False,
+    'agy-cli/gemini-4-neon': False,
+    'agy-cli/gemini-4-hydrogen': False,
+    'agy-cli/gemini-helium': False,
+}
+
+
+class AgyFamily(unittest.TestCase):
+    def test_classify_magpie_only(self):
+        self.assertEqual(team.classify('magpie', 'agy-cli/gemini-4-neon'), ('agy-cli', 'neon'))
+        self.assertEqual(team.classify('magpie', 'agy-cli/gemini-helium'), ('agy-cli', 'helium'))
+        self.assertIsNone(team.classify('agy-cli', 'gemini-4-neon'))
+
+    def test_roles_and_summary_model(self):
+        main = 'agy-cli/gemini-4-neon'
+        self.assertEqual(team.pick('magpie', main, 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
+        self.assertEqual(team.pick('magpie', main, 'research', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
+        self.assertEqual(team.pick('magpie', main, 'implement', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-hydrogen')
+        self.assertEqual(team.pick('magpie', main, 'analyze', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
+        self.assertEqual(team.pick('magpie', main, 'review', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
+        self.assertEqual(team.summary_model('magpie', main, AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
+
+    def test_implement_falls_back_to_helium_when_hydrogen_absent(self):
+        no_hydrogen = {k: v for k, v in AGY_MAGPIE_CAT.items() if 'hydrogen' not in k}
+        self.assertEqual(
+            team.pick('magpie', 'agy-cli/gemini-4-neon', 'implement', no_hydrogen),
+            'agy-cli/gemini-helium',
+        )
 
 
 if __name__ == '__main__':

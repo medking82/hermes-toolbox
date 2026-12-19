@@ -14,21 +14,24 @@ import threading
 import time
 import weakref
 
-CODEX, CLAUDE, MAGPIE = 'openai-codex', 'anthropic', 'magpie'
+CODEX, CLAUDE, AGY, MAGPIE = 'openai-codex', 'anthropic', 'agy-cli', 'magpie'
 ENDPOINTS = {CODEX: 'https://chatgpt.com/backend-api/codex', CLAUDE: 'https://api.anthropic.com'}
 MODES = {CODEX: 'codex_responses', CLAUDE: 'anthropic_messages', MAGPIE: 'chat_completions'}
 MAGPIE_NAMES = (MAGPIE, 'custom:magpie', 'custom')
-PREFIXES = {CODEX: 'codex/', CLAUDE: 'claude/'}
+PREFIXES = {CODEX: 'codex/', CLAUDE: 'claude/', AGY: 'agy-cli/'}
 GROUPS = {'group/athena': CODEX, 'group/themis': CLAUDE}
 FAMILY = r'(?P<family>(?!(?:alpha|beta|preview|experimental|dev|test|deprecated|rc)\d*\b)[a-z][a-z0-9]*)'
 PATTERNS = {
     CODEX: r'gpt-(?P<major>\d{1,3})(?:\.(?P<minor>\d{1,3}))?-' + FAMILY + r'(?:-\d+[km])?',
     CLAUDE: r'claude-' + FAMILY + r'-(?P<major>\d{1,3})(?:-(?P<minor>\d{1,3}))?(?:-(?P<date>\d{8}))?',
+    AGY: r'gemini-(?:(?P<major>\d{1,3})(?:\.(?P<minor>\d{1,3}))?-)?' + FAMILY,
 }
 # Strongest tier first; families in one tuple are peers.
 TIERS = {CODEX: (('astra',), ('sol',), ('terra',), ('luna',)),
-         CLAUDE: (('mythos', 'fable'), ('opus',), ('sonnet',), ('haiku',))}
+         CLAUDE: (('mythos', 'fable'), ('opus',), ('sonnet',), ('haiku',)),
+         AGY: (('carbon',), ('neon',), ('hydrogen',), ('helium',))}
 ROLES = ('advise', 'research', 'implement', 'analyze', 'review')
+DEFAULT_KEY = 'team_default'
 
 
 class Unavailable(Exception):
@@ -43,8 +46,8 @@ def parse(kind, model):
 
 
 def classify(provider, model):
-    """(kind, family) of the main route, or None. kind is CODEX or CLAUDE; Magpie entries map onto them."""
-    if provider in PATTERNS:
+    """(kind, family) of the main route, or None. kind is CODEX, CLAUDE or AGY; Magpie entries map onto them."""
+    if provider in ENDPOINTS:
         fields = parse(provider, model)
         return (provider, fields['family']) if fields else None
     if provider in MAGPIE_NAMES and isinstance(model, str):
@@ -73,10 +76,10 @@ def advisors(kind, family):
 
 def choices(kind, family):
     if kind == CODEX:
-        quick, work, deep = 'terra', 'terra', 'sol'
-    else:
-        quick, work, deep = 'haiku', 'sonnet', 'sonnet'
-    return dict(advise=advisors(kind, family), research=(quick,), implement=(work,), analyze=(deep,), review=None)
+        return dict(advise=advisors(kind, family), research=('terra',), implement=('terra',), analyze=('sol',), review=None)
+    if kind == CLAUDE:
+        return dict(advise=advisors(kind, family), research=('haiku',), implement=('sonnet',), analyze=('sonnet',), review=None)
+    return dict(advise=advisors(kind, family), research=('helium', 'hydrogen'), implement=('hydrogen', 'helium'), analyze=('neon',), review=None)
 
 
 def latest(kind, family, catalog):
@@ -149,7 +152,7 @@ def runtime(agent):
         if not base or url.rstrip('/') != base or model not in models or agent.api_mode != MODES[MAGPIE]:
             raise Unavailable('Main route is not the local Magpie gateway')
         return dict(provider=MAGPIE, model=model, api_key=key, base_url=base, api_mode=MODES[MAGPIE])
-    if provider not in PATTERNS or url.rstrip('/') != ENDPOINTS[provider] or agent.api_mode != MODES[provider]:
+    if provider not in ENDPOINTS or url.rstrip('/') != ENDPOINTS[provider] or agent.api_mode != MODES[provider]:
         raise Unavailable('Main route is not a direct subscription')
     if provider == CLAUDE:
         from agent.anthropic_credentials import _is_oauth_token
@@ -420,7 +423,7 @@ def session_route(sid):
 
 # ---------------------------------------------------------------- compression model
 
-CHEAP = {CODEX: 'terra', CLAUDE: 'haiku'}
+CHEAP = {CODEX: 'terra', CLAUDE: 'haiku', AGY: 'helium'}
 
 
 _FAST_CLASSES = {}
@@ -473,18 +476,31 @@ class Team:
         self.catalogs = {}  # route digest -> (expires, models)
         self.pending = set()
         self.waiting = {}   # route digest -> {session: weakref(agent)} applied when the catalog arrives
+        self.everywhere = False  # the tool was registered for every surface at load (profile default on)
 
     @staticmethod
     def state_id(key):
         return 'team_' + hashlib.sha256(key.encode()).hexdigest()[:32]
 
-    def flags(self, key):
+    def defaults(self):
+        """This profile's switches for chats that never set their own (kanban workers, group chats, new chats)."""
         try:
-            values = self.ctx.state.get(self.state_id(key), {}) if key else {}
+            values = self.ctx.state.get(DEFAULT_KEY, {})
         except Exception:
             values = {}
         values = values if isinstance(values, dict) else {}
         return {k: values.get(k) is True for k in ('moa', 'delegate')}
+
+    def flags(self, key):
+        if not key:
+            return {'moa': False, 'delegate': False}
+        try:
+            values = self.ctx.state.get(self.state_id(key), {})
+        except Exception:
+            values = {}
+        values = values if isinstance(values, dict) else {}
+        base = self.defaults()
+        return {k: values[k] if type(values.get(k)) is bool else base[k] for k in ('moa', 'delegate')}
 
     def route_preview(self, route, resolved=None):
         if not route:
@@ -512,19 +528,20 @@ class Team:
         route = route if route and all(route) else (session_route(sid) or self.routes.get(sid))
         if not key:
             return {'available': False}
-        name, value = params.get('name'), params.get('value')
+        name, value, scope = params.get('name'), params.get('value'), params.get('scope', 'chat')
         if name is not None:
-            if name not in ('moa', 'delegate') or type(value) is not bool:
-                return {'available': True, 'error': 'invalid', **self.flags(key)}
+            if name not in ('moa', 'delegate') or type(value) is not bool or scope not in ('chat', 'profile'):
+                return {'available': True, 'error': 'invalid', **self.flags(key), 'defaults': self.defaults()}
             with self.lock:
-                flags = self.flags(key)
+                flags = self.defaults() if scope == 'profile' else self.flags(key)
                 flags[name] = value
-                self.ctx.state.set(self.state_id(key), flags)
+                self.ctx.state.set(DEFAULT_KEY if scope == 'profile' else self.state_id(key), flags)
         with self.lock:
             recent = list(self.activity.get(key, ()))
             summary = dict(self.summaries.get(sid) or {})
             resolved = self.resolved.get(sid)
-        return {'available': True, **self.flags(key), 'route': self.route_preview(route, resolved),
+        return {'available': True, **self.flags(key), 'defaults': self.defaults(),
+                'everywhere': self.everywhere, 'route': self.route_preview(route, resolved),
                 'activity': recent, 'summary': summary}
 
     def turn_started(self, session_id=''):
@@ -685,6 +702,10 @@ class Team:
 def register(ctx):
     team = Team(ctx)
     ctx.register_rpc('team', team.control)
-    ctx.register_tool(name='subscription_team', toolset='desktop_ui', schema=SCHEMA, handler=team.invoke,
-                      description=SCHEMA['description'], default_platforms=('desktop',))
+    # Default on for this profile: its group-chat turns and kanban workers have no Desktop surface, so the tool
+    # gets its own toolset on every platform. Decided once at load; the tool list never changes mid-session.
+    team.everywhere = any(team.defaults().values())
+    ctx.register_tool(name='subscription_team', toolset='subscription_team' if team.everywhere else 'desktop_ui',
+                      schema=SCHEMA, handler=team.invoke, description=SCHEMA['description'],
+                      default_platforms=() if team.everywhere else ('desktop',))
     return team
