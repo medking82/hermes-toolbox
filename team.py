@@ -8,11 +8,17 @@ Ported from the self-use direct-team 1.0.2 design:
   validation and native delegate_task. No other account, no paid API, no fallback ladder.
 """
 import hashlib
+import inspect
 import json
+import logging
+import os
 import re
 import threading
 import time
 import weakref
+from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 CODEX, CLAUDE, AGY, MAGPIE = 'openai-codex', 'anthropic', 'agy-cli', 'magpie'
 ENDPOINTS = {CODEX: 'https://chatgpt.com/backend-api/codex', CLAUDE: 'https://api.anthropic.com'}
@@ -147,6 +153,94 @@ def magpie_config():
     return base, list(models)
 
 
+def _hermes_home_path():
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home())
+    except Exception:
+        return Path.home() / '.hermes'
+
+
+def _home_key():
+    try:
+        from hermes_constants import hermes_home_key
+        return str(hermes_home_key())
+    except Exception:
+        return str(_hermes_home_path())
+
+
+def _codex_account_id(api_key):
+    if not isinstance(api_key, str) or not api_key.strip():
+        return None
+    try:
+        from agent.codex_headers import codex_account_headers
+        acct = codex_account_headers(api_key).get('ChatGPT-Account-ID')
+        return acct.strip() if isinstance(acct, str) and acct.strip() else None
+    except Exception:
+        return None
+
+
+def account_identity(provider, base_url, api_key):
+    """Return ``(stable_id, persistable)`` without ever embedding tokens."""
+    norm_url = str(base_url or '').rstrip('/')
+    if provider == CODEX:
+        acct_id = _codex_account_id(api_key)
+        return (acct_id, True) if acct_id else (None, False)
+    if provider in MAGPIE_NAMES:
+        if re.fullmatch(r'https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/v1', norm_url):
+            return 'local-magpie', True
+        return None, False
+    if provider == CLAUDE:
+        # No verified stable OAuth account ID in the token yet: scope to this profile home + endpoint.
+        return f'home:{_home_key()}', False
+    return None, False
+
+
+def catalog_key(home_key, provider, base_url, stable_id):
+    """Stable digest for model catalog caching. Never contains an OAuth token or API key."""
+    norm_url = str(base_url or '').rstrip('/')
+    raw = json.dumps([str(home_key or ''), str(provider or ''), norm_url, str(stable_id or '')])
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _aux_compression_cfg():
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly() or {}
+        aux = (cfg.get('auxiliary') or {}).get('compression') or {}
+        return aux if isinstance(aux, dict) else {}
+    except Exception:
+        return {}
+
+
+def _aux_has_explicit_route(aux):
+    if not isinstance(aux, dict):
+        return False
+    provider = str(aux.get('provider') or '').strip().lower()
+    if provider and provider != 'auto':
+        return True
+    if str(aux.get('model') or '').strip():
+        return True
+    if str(aux.get('base_url') or '').strip():
+        return True
+    return False
+
+
+def _aux_has_explicit_reasoning(aux):
+    if not isinstance(aux, dict):
+        return False
+    if aux.get('reasoning_effort'):
+        return True
+    extra = aux.get('extra_body')
+    return isinstance(extra, dict) and isinstance(extra.get('reasoning'), dict)
+
+
+def _is_route_authoritative(task):
+    if getattr(task, 'authoritative', False):
+        return True
+    return 'route_authoritative' in str(task or '')
+
+
 def runtime(agent):
     """The live parent transport, never a pool cursor or a fresh provider resolution."""
     from agent.subagents.config import _inherit_parent_endpoint
@@ -167,10 +261,116 @@ def runtime(agent):
             raise Unavailable('Claude main route is not a subscription login')
     else:
         from agent.credential_pool import load_pool
-        rows = [e for e in load_pool(provider).entries() if e.runtime_api_key == key]
+        entries = list(load_pool(provider).entries())
+        rows = [e for e in entries if e.runtime_api_key == key]
+        if not rows:
+            acct_id = _codex_account_id(key)
+            if acct_id:
+                rows = [e for e in entries
+                        if getattr(e, 'auth_type', None) == 'oauth'
+                        and _codex_account_id(getattr(e, 'runtime_api_key', None)) == acct_id]
         if len(rows) != 1 or rows[0].auth_type != 'oauth':
             raise Unavailable('Codex main route is not a known subscription login')
     return dict(provider=provider, model=model, api_key=key, base_url=ENDPOINTS[provider], api_mode=MODES[provider])
+
+
+def runtime_from_compressor(cc):
+    """Build and verify a same-subscription runtime dict from a ContextCompressor instance alone."""
+    provider = getattr(cc, 'provider', None) or ''
+    model = getattr(cc, 'model', None) or ''
+    url = str(getattr(cc, 'base_url', None) or '').rstrip('/')
+    key = getattr(cc, 'api_key', None) or ''
+    api_mode = getattr(cc, 'api_mode', None) or ''
+    if not provider or not model or not isinstance(key, str) or not key or not url:
+        return None
+    if not classify(provider, model):
+        return None
+    if provider in MAGPIE_NAMES:
+        base, models = magpie_config()
+        if not base or url != base or model not in models:
+            return None
+        if api_mode and api_mode != MODES[MAGPIE]:
+            return None
+        return dict(provider=MAGPIE, model=model, api_key=key, base_url=base, api_mode=MODES[MAGPIE])
+    if provider not in ENDPOINTS or url != ENDPOINTS[provider]:
+        return None
+    if api_mode and api_mode != MODES[provider]:
+        return None
+    if provider == CLAUDE:
+        from agent.anthropic_credentials import _is_oauth_token
+        if not _is_oauth_token(key):
+            return None
+    else:
+        if not _codex_account_id(key):
+            # Still verify via credential pool when JWT header is absent.
+            try:
+                from agent.credential_pool import load_pool
+                rows = [e for e in load_pool(provider).entries() if e.runtime_api_key == key]
+                if len(rows) != 1 or rows[0].auth_type != 'oauth':
+                    return None
+            except Exception:
+                return None
+    return dict(provider=provider, model=model, api_key=key, base_url=ENDPOINTS[provider], api_mode=MODES[provider])
+
+
+def _fetch_codex_models_http(http, endpoint, *, input_tokens=1024, output_tokens=1500, plan_type=None):
+    from agent import model_metadata
+    from agent.codex_service_tiers import _advertised_tiers
+    rows, _ = model_metadata.fetch_codex_catalog_entries(http.get, endpoint)
+    return {r['slug']: 'priority' in (_advertised_tiers(r) or ()) for r in rows
+            if isinstance(r, dict) and parse(CODEX, r.get('slug')) and r.get('visibility') == 'list'
+            and type(r.get('context_window')) is int and r['context_window'] >= input_tokens + output_tokens
+            and (plan_type is None or r.get('available_in_plans') is None or plan_type in r['available_in_plans'])}
+
+
+def _fetch_claude_models_http(http, endpoint, *, input_tokens=1024, output_tokens=1500, usage=None):
+    def open_quota(value):
+        return type(value) in (int, float) and 0 <= value < 100
+    models, cursors, params = {}, set(), {}
+    for _ in range(20):
+        page = http.get(endpoint + '/v1/models', params=params).raise_for_status().json()
+        for r in page.get('data') or []:
+            fields = parse(CLAUDE, r.get('id'))
+            if (fields and type(r.get('max_input_tokens')) is int and r['max_input_tokens'] >= input_tokens
+                    and type(r.get('max_tokens')) is int and r['max_tokens'] >= output_tokens):
+                if usage is None:
+                    models[r['id']] = False
+                else:
+                    quota = usage.get('seven_day_' + fields['family'])
+                    if quota is None or open_quota(quota.get('utilization')):
+                        models[r['id']] = False
+        if page.get('has_more') is False:
+            return models
+        cursor = page.get('last_id')
+        if not cursor or cursor in cursors:
+            break
+        cursors.add(cursor)
+        params = {'after_id': cursor}
+    raise Unavailable('Incomplete Claude model catalog')
+
+
+def catalog_models_only(rt, *, input_tokens=32768, output_tokens=8192, timeout=3.0):
+    """Fetch ``{model: supports_fast}`` for compression without gating on /usage quota.
+
+    Uses a single overall deadline so cold-start compression never stalls behind slow HTTP calls.
+    """
+    if rt['provider'] == MAGPIE:
+        _, models = magpie_config()
+        return {m: False for m in models if classify(MAGPIE, m) and m not in GROUPS}
+    import httpx
+    from agent import codex_headers
+    p, key, endpoint = rt['provider'], rt['api_key'], rt['base_url']
+    headers = {'Authorization': 'Bearer ' + key}
+    if p == CODEX:
+        headers.update(codex_headers.codex_account_headers(key))
+    else:
+        headers.update({'anthropic-version': '2023-06-01', 'anthropic-beta': 'oauth-2025-04-20'})
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    req_timeout = max(0.5, min(float(timeout), deadline - time.monotonic()))
+    with httpx.Client(headers=headers, timeout=req_timeout, follow_redirects=False) as http:
+        if p == CODEX:
+            return _fetch_codex_models_http(http, endpoint, input_tokens=input_tokens, output_tokens=output_tokens)
+        return _fetch_claude_models_http(http, endpoint, input_tokens=input_tokens, output_tokens=output_tokens)
 
 
 def catalog(rt, *, input_tokens=1024, output_tokens=1500):
@@ -179,9 +379,8 @@ def catalog(rt, *, input_tokens=1024, output_tokens=1500):
         _, models = magpie_config()
         return {m: False for m in models if classify(MAGPIE, m) and m not in GROUPS}
     import httpx
-    from agent import codex_headers, model_metadata
+    from agent import codex_headers
     from agent.account_usage import _codex_backend_urls
-    from agent.codex_service_tiers import _advertised_tiers
     p, key, endpoint = rt['provider'], rt['api_key'], rt['base_url']
     headers = {'Authorization': 'Bearer ' + key}
     if p == CODEX:
@@ -201,34 +400,15 @@ def catalog(rt, *, input_tokens=1024, output_tokens=1500):
                     or (usage.get('spend_control') or {}).get('reached')
                     or not all(open_quota(w.get('used_percent')) for w in windows)):
                 raise Unavailable('Codex allowance unavailable or unknown')
-            rows, _ = model_metadata.fetch_codex_catalog_entries(http.get, endpoint)
-            return {r['slug']: 'priority' in (_advertised_tiers(r) or ()) for r in rows
-                    if isinstance(r, dict) and parse(CODEX, r.get('slug')) and r.get('visibility') == 'list'
-                    and type(r.get('context_window')) is int and r['context_window'] >= input_tokens + output_tokens
-                    and (r.get('available_in_plans') is None or usage.get('plan_type') in r['available_in_plans'])}
+            return _fetch_codex_models_http(
+                http, endpoint, input_tokens=input_tokens, output_tokens=output_tokens, plan_type=usage.get('plan_type'))
         usage = http.get(endpoint + '/api/oauth/usage').raise_for_status().json()
         if ((usage.get('extra_usage') or {}).get('is_enabled') is not False or not usage.get('seven_day')
                 or any(not open_quota((usage.get(k) or {}).get('utilization'))
                        for k in ('seven_day', 'five_hour') if usage.get(k) is not None)):
             raise Unavailable('Claude allowance unavailable, unknown, or extra usage is enabled')
-        models, cursors, params = {}, set(), {}
-        for _ in range(20):
-            page = http.get(endpoint + '/v1/models', params=params).raise_for_status().json()
-            for r in page.get('data') or []:
-                fields = parse(CLAUDE, r.get('id'))
-                if (fields and type(r.get('max_input_tokens')) is int and r['max_input_tokens'] >= input_tokens
-                        and type(r.get('max_tokens')) is int and r['max_tokens'] >= output_tokens):
-                    quota = usage.get('seven_day_' + fields['family'])
-                    if quota is None or open_quota(quota.get('utilization')):
-                        models[r['id']] = False
-            if page.get('has_more') is False:
-                return models
-            cursor = page.get('last_id')
-            if not cursor or cursor in cursors:
-                break
-            cursors.add(cursor)
-            params = {'after_id': cursor}
-    raise Unavailable('Incomplete Claude model catalog')
+        return _fetch_claude_models_http(
+            http, endpoint, input_tokens=input_tokens, output_tokens=output_tokens, usage=usage)
 
 
 # ---------------------------------------------------------------- execution
@@ -431,31 +611,29 @@ def session_route(sid):
 # ---------------------------------------------------------------- compression model
 
 CHEAP = {CODEX: 'terra', CLAUDE: 'haiku', AGY: 'helium'}
+CATALOG_TTL = 86400        # 24h disk/memory TTL for model list (stale-while-revalidate)
+FAIL_TTL = 300             # 5m memory TTL after failed catalog refresh
+QUARANTINE_TTL = 1800      # 30m cooldown after Toolbox-injected summary model fails
+SLOW_SUMMARY_SECONDS = 30.0
+CATALOG_CACHE_FILE = '.toolbox-catalog-cache.json'
+
+_TEAMS_BY_HOME = {}        # hermes_home_key() -> Team (multi-profile isolation)
+_SEAM_LOCK = threading.Lock()
+_SEAM_INSTALLED = False
+_ORIG_APPLY_SUMMARY_ROUTE = None
 
 
-_FAST_CLASSES = {}
-
-
-def install_fast(cc):
-    """Add the Codex priority tier to summary calls on this compressor only (prepared, automatic, manual).
-
-    Done by giving this one instance a thin subclass, so the background pass's copy.copy() keeps the
-    override with the right `self`. Applies only while the summary model is the one Toolbox set; a
-    pinned stall-fallback route or the official main-model fallback is left untouched."""
-    base = type(cc)
-    if getattr(base, '_toolbox_fast_class', False):
-        return
-    cls = _FAST_CLASSES.get(base)
-    if cls is None:
-        def _apply_summary_route(self, call_kwargs, pinned=None):
-            base._apply_summary_route(self, call_kwargs, pinned)
-            fast = getattr(self, '_toolbox_fast', None)
-            if (fast and not pinned and self.summary_model and self.summary_model == getattr(self, '_toolbox_summary', None)
-                    and call_kwargs.get('model') == self.summary_model):
-                call_kwargs['extra_body'] = {**(call_kwargs.get('extra_body') or {}), **fast}
-        cls = _FAST_CLASSES[base] = type(base.__name__, (base,), {
-            '_apply_summary_route': _apply_summary_route, '_toolbox_fast_class': True, '__module__': base.__module__})
-    cc.__class__ = cls
+def compression_extra_body(provider, model, supports_fast, aux_cfg=None, *, strip_tier=False):
+    """Build clean ``extra_body`` for compression summary calls without inheriting parent overrides."""
+    body = {}
+    if provider == CODEX:
+        if supports_fast and not strip_tier:
+            body['service_tier'] = 'priority'
+        if not _aux_has_explicit_reasoning(aux_cfg):
+            body['reasoning'] = {'enabled': True, 'effort': 'low'}
+    # Claude Haiku: no fast tier, omit reasoning so provider uses its fast default safely.
+    # AGY/Magpie: no fast tier or reasoning override (handled by Magpie).
+    return body or None
 
 
 def summary_model(provider, main, models):
@@ -472,6 +650,203 @@ def summary_model(provider, main, models):
         return None
 
 
+def _read_disk_catalog(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_disk_catalog(path, data):
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(data, separators=(',', ':'), sort_keys=True)
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload.encode('utf-8'))
+        finally:
+            os.close(fd)
+        os.chmod(str(tmp), 0o600)
+        os.replace(str(tmp), str(path))
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _hermes_version():
+    try:
+        from hermes_cli import version as vmod
+        return str(getattr(vmod, '__version__', '') or getattr(vmod, 'VERSION', '') or 'unknown')
+    except Exception:
+        return 'unknown'
+
+
+def check_compression_abi():
+    """Layer 1: load-time ABI contract check before touching ContextCompressor._apply_summary_route."""
+    try:
+        from agent.context_compressor import ContextCompressor
+        from agent import auxiliary_client
+        from hermes_cli import plugins as hp
+    except Exception as exc:
+        return False, f'import failed: {type(exc).__name__}'
+    fn = getattr(ContextCompressor, '_apply_summary_route', None)
+    if not callable(fn):
+        return False, 'missing ContextCompressor._apply_summary_route'
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False, 'uninspectable _apply_summary_route signature'
+    if len(params) < 2 or 'pinned' not in {p.name for p in params}:
+        return False, '_apply_summary_route signature changed'
+    try:
+        src = inspect.getsource(ContextCompressor._call_summary_llm)
+    except Exception:
+        return False, 'cannot inspect _call_summary_llm source'
+    if '_apply_summary_route(' not in src:
+        return False, '_call_summary_llm no longer calls _apply_summary_route'
+    try:
+        call_params = set(inspect.signature(auxiliary_client.call_llm).parameters)
+    except Exception:
+        return False, 'uninspectable call_llm signature'
+    if not {'model', 'extra_body', 'main_runtime'}.issubset(call_params):
+        return False, 'call_llm signature missing expected kwargs'
+    hooks = getattr(hp, 'VALID_HOOKS', set()) or set()
+    if not {'pre_auxiliary_call', 'post_auxiliary_call'}.issubset(hooks):
+        return False, 'missing pre/post_auxiliary_call hooks'
+    return True, None
+
+
+def _wrapped_apply_summary_route(self, call_kwargs, pinned=None, *args, **kwargs):
+    orig = _ORIG_APPLY_SUMMARY_ROUTE
+    team = _TEAMS_BY_HOME.get(_home_key())
+    if team is None or not isinstance(call_kwargs, dict):
+        return orig(self, call_kwargs, pinned, *args, **kwargs)
+    try:
+        chosen = team.prepare_compression(self, call_kwargs, pinned=pinned)
+    except Exception as exc:
+        log.debug('Toolbox compression seam error (fail-open): %s', exc)
+        chosen = None
+    if chosen is None:
+        return orig(self, call_kwargs, pinned, *args, **kwargs)
+    model, extra_body, account_id, rt = chosen
+    result = orig(self, call_kwargs, pinned, *args, **kwargs)
+    try:
+        if not pinned and call_kwargs.get('model') == model and extra_body:
+            existing = call_kwargs.get('extra_body')
+            call_kwargs['extra_body'] = {**(existing if isinstance(existing, dict) else {}), **extra_body}
+            team.record_dispatch_expectation(
+                provider=rt['provider'], base_url=rt['base_url'], main_model=rt['model'],
+                expected_model=model, account_id=account_id, extra_body=extra_body,
+            )
+    except Exception as exc:
+        log.debug('Toolbox compression extra_body error (fail-open): %s', exc)
+    return result
+
+
+def _run_seam_self_test(team):
+    """Layer 2: offline dry-run self-test against the installed class-level wrapper."""
+    from agent.context_compressor import ContextCompressor
+    from unittest.mock import patch
+
+    def make_fake(**overrides):
+        cc = ContextCompressor.__new__(ContextCompressor)
+        cc.summary_model = ''
+        cc.provider = CODEX
+        cc.model = 'gpt-6.3-astra'
+        cc.base_url = ENDPOINTS[CODEX]
+        cc.api_key = 'fake-token'
+        cc.api_mode = MODES[CODEX]
+        cc._summary_model_fallen_back = False
+        cc._last_aux_model_failure_model = None
+        for k, v in overrides.items():
+            setattr(cc, k, v)
+        return cc
+
+    fake_rt = dict(provider=CODEX, model='gpt-6.3-astra', api_key='fake-token',
+                   base_url=ENDPOINTS[CODEX], api_mode=MODES[CODEX])
+    fake_cat = {'gpt-6.3-astra': True, 'gpt-6.1-terra': True}
+    with patch.object(team_module_self(), 'runtime_from_compressor', lambda cc: dict(fake_rt)), \
+         patch.object(team_module_self(), 'account_identity', lambda p, u, k: ('self-test-acct', False)), \
+         patch.object(team_module_self(), '_aux_compression_cfg', lambda: aux_state['cfg']), \
+         patch.object(team, 'resolve_compression_catalog', lambda rt, **kw: dict(fake_cat)):
+        aux_state = {'cfg': {}}
+        # 1. Eligible route injects cheap model + service_tier + low reasoning
+        kw1 = {'task': 'compression'}
+        cc1 = make_fake()
+        cc1._apply_summary_route(kw1)
+        if kw1.get('model') != 'gpt-6.1-terra' or not isinstance(kw1.get('extra_body'), dict):
+            return False, 'eligible mock did not inject model/extra_body'
+        # 2. Pinned stall fallback untouched
+        kw2 = {'task': 'compression'}
+        cc2 = make_fake()
+        cc2._apply_summary_route(kw2, {'provider': 'x', 'model': 'y'})
+        if kw2.get('model') != 'y' or 'extra_body' in kw2:
+            return False, 'pinned stall fallback was modified'
+        # 3. Fallen-back latch untouched
+        kw3 = {'task': 'compression'}
+        cc3 = make_fake(_summary_model_fallen_back=True)
+        cc3._apply_summary_route(kw3)
+        if kw3.get('model') == 'gpt-6.1-terra' or 'extra_body' in kw3:
+            return False, 'fallen-back latch was ignored'
+        # 4. Explicit auxiliary.compression.provider untouched
+        aux_state['cfg'] = {'provider': 'openrouter'}
+        kw4 = {'task': 'compression'}
+        cc4 = make_fake()
+        cc4._apply_summary_route(kw4)
+        if kw4.get('model') == 'gpt-6.1-terra' or 'extra_body' in kw4:
+            return False, 'explicit auxiliary.compression.provider was ignored'
+    return True, None
+
+
+def team_module_self():
+    import sys
+    return sys.modules[__name__]
+
+
+def install_compression_seam(team):
+    """Install the single idempotent class-level seam and run Layer 1 + Layer 2 checks."""
+    global _SEAM_INSTALLED, _ORIG_APPLY_SUMMARY_ROUTE
+    home = _home_key()
+    with _SEAM_LOCK:
+        _TEAMS_BY_HOME[home] = team
+        ok, reason = check_compression_abi()
+        if not ok:
+            team.set_health(seam='seam-broken', disabled=True, reason=reason)
+            log.warning('Hermes Toolbox compression seam disabled (hermes=%s): %s', _hermes_version(), reason)
+            return False
+        if not _SEAM_INSTALLED:
+            from agent.context_compressor import ContextCompressor
+            _ORIG_APPLY_SUMMARY_ROUTE = ContextCompressor._apply_summary_route
+            ContextCompressor._apply_summary_route = _wrapped_apply_summary_route
+            _SEAM_INSTALLED = True
+    # Run Layer 2 dry-run self-test while temporarily keeping team active
+    team.set_health(seam='ok', disabled=False, reason=None)
+    saved_health = dict(team.health)
+    saved_expect = dict(team._expected_compression)
+    try:
+        st_ok, st_reason = _run_seam_self_test(team)
+    except Exception as exc:
+        st_ok, st_reason = False, f'self-test exception: {type(exc).__name__}'
+    finally:
+        team._expected_compression = saved_expect
+    if not st_ok:
+        team.set_health(seam='self-test-failed', disabled=True, reason=st_reason)
+        log.warning('Hermes Toolbox compression self-test failed (hermes=%s): %s', _hermes_version(), st_reason)
+        return False
+    team.set_health(**{**saved_health, 'seam': 'ok', 'disabled': False, 'reason': None, 'hermesVersion': _hermes_version()})
+    return True
+
+
+def uninstall_compression_seam(home_key=None):
+    """Remove a profile's Team registration (used by tests and clean teardown)."""
+    with _SEAM_LOCK:
+        _TEAMS_BY_HOME.pop(home_key or _home_key(), None)
+
+
 SWITCH_KEYS = ('moa', 'delegate', 'jev')
 
 
@@ -479,15 +854,61 @@ class Team:
     def __init__(self, ctx):
         self.ctx = ctx
         self.lock = threading.Lock()
-        self.activity = {}  # conversation -> last calls (bounded, for the panel)
-        self.routes = {}    # session -> (provider, model) last seen by the turn hook
-        self.summaries = {} # session -> {'model', 'state', 'fast'} for the panel
-        self.resolved = {}  # session -> {role: exact model or None} from the live catalog
-        self.catalogs = {}  # route digest -> (expires, models)
+        self.home_key = _home_key()
+        self.cache_path = _hermes_home_path() / CATALOG_CACHE_FILE
+        self.activity = {}    # conversation -> last calls (bounded, for the panel)
+        self.routes = {}      # session -> (provider, model) last seen by the turn hook
+        self.summaries = {}   # session -> {'model', 'state', 'fast'} for the panel
+        self.resolved = {}    # session -> {role: exact model or None} from the live catalog
+        self.catalogs = {}    # stable catalog_key -> (expires, models)
         self.pending = set()
-        self.waiting = {}   # route digest -> {session: weakref(agent)} applied when the catalog arrives
-        self.everywhere = False  # the tool was registered for every surface at load (profile default on)
-        self._jev_seen = {}  # session -> sha256(user_text) last sent to Jev (bounded)
+        self.waiting = {}     # stable catalog_key -> {session: weakref(agent)}
+        self.everywhere = False
+        self._jev_seen = {}   # session -> sha256(user_text) last sent to Jev (bounded)
+        self._quarantine = {} # (account_key, model) -> {'until': ts, 'tier_only': bool, 'reason': str}
+        self._expected_compression = {}  # latest expected dispatch metadata for runtime probe
+        self.health = {
+            'seam': 'uninstalled',
+            'disabled': False,
+            'reason': None,
+            'hermesVersion': _hermes_version(),
+            'lastStatus': None,        # 'ok' | 'bypassed' | 'slow' | 'wrong-route' | 'error'
+            'lastModel': None,
+            'lastDurationSec': None,
+            'lastError': None,
+            'mismatchCount': 0,
+            'quarantined': 0,
+        }
+        self._load_disk_catalog()
+
+    def set_health(self, **patch):
+        with self.lock:
+            self.health.update(patch)
+            now = time.time()
+            self.health['quarantined'] = sum(1 for v in self._quarantine.values() if v.get('until', 0) > now)
+
+    def _load_disk_catalog(self):
+        raw = _read_disk_catalog(self.cache_path)
+        for key, entry in raw.items():
+            if not isinstance(entry, dict):
+                continue
+            ts = entry.get('ts')
+            models = entry.get('models')
+            if isinstance(ts, (int, float)) and isinstance(models, dict):
+                self.catalogs[key] = (float(ts) + CATALOG_TTL, dict(models))
+
+    def _persist_catalog(self, key, models):
+        try:
+            data = _read_disk_catalog(self.cache_path)
+            data[key] = {'ts': time.time(), 'models': {str(k): bool(v) for k, v in models.items()}}
+            # Keep disk cache bounded
+            if len(data) > 32:
+                oldest = sorted(data.items(), key=lambda kv: kv[1].get('ts', 0))[:len(data) - 32]
+                for k, _ in oldest:
+                    data.pop(k, None)
+            _write_disk_catalog(self.cache_path, data)
+        except Exception:
+            pass
 
     @staticmethod
     def state_id(key):
@@ -557,9 +978,198 @@ class Team:
             recent = list(self.activity.get(key, ()))
             summary = dict(self.summaries.get(sid) or {})
             resolved = self.resolved.get(sid)
+            health = dict(self.health)
+            now = time.time()
+            health['quarantined'] = sum(1 for v in self._quarantine.values() if v.get('until', 0) > now)
         return {'available': True, **self.flags(key), 'defaults': self.defaults(),
                 'everywhere': self.everywhere, 'route': self.route_preview(route, resolved),
-                'activity': recent, 'summary': summary}
+                'activity': recent, 'summary': summary, 'compressionHealth': health}
+
+    def _quarantine_entry(self, account_id, model):
+        with self.lock:
+            entry = self._quarantine.get((account_id or '', model or ''))
+            if not entry:
+                return None
+            if entry.get('until', 0) <= time.time():
+                self._quarantine.pop((account_id or '', model or ''), None)
+                return None
+            return dict(entry)
+
+    def _record_model_failure(self, account_id, model, *, had_service_tier=False, reason='error'):
+        if not model:
+            return
+        k = (account_id or '', model)
+        now = time.time()
+        with self.lock:
+            cur = self._quarantine.get(k)
+            if had_service_tier and not (cur and cur.get('tier_only') and cur.get('until', 0) > now):
+                self._quarantine[k] = {'until': now + QUARANTINE_TTL, 'tier_only': True, 'reason': reason[:160]}
+            else:
+                self._quarantine[k] = {'until': now + QUARANTINE_TTL, 'tier_only': False, 'reason': reason[:160]}
+            self.health['quarantined'] = sum(1 for v in self._quarantine.values() if v.get('until', 0) > now)
+
+    def prepare_compression(self, cc, call_kwargs, pinned=None):
+        """Decide ``(model, extra_body, account_id, rt)`` for a single ContextCompressor call, or None."""
+        if pinned or self.health.get('disabled'):
+            return None
+        if getattr(cc, '_summary_model_fallen_back', False):
+            # If the official fallback just fired on our injected model, quarantine it so clearing the latch won't loop.
+            failed = getattr(cc, '_last_aux_model_failure_model', None)
+            injected = getattr(cc, '_toolbox_summary', None)
+            if failed and injected and failed == injected:
+                rt = runtime_from_compressor(cc)
+                acct_id = account_identity(rt['provider'], rt['base_url'], rt['api_key'])[0] if rt else None
+                self._record_model_failure(acct_id, injected, had_service_tier=bool(getattr(cc, '_toolbox_had_tier', False)),
+                                           reason='summary_fallback')
+            return None
+        if _is_route_authoritative(call_kwargs.get('task')):
+            return None
+        existing = getattr(cc, 'summary_model', '') or ''
+        injected = getattr(cc, '_toolbox_summary', None)
+        if existing and existing != injected:
+            return None
+        aux = _aux_compression_cfg()
+        if _aux_has_explicit_route(aux):
+            return None
+        rt = runtime_from_compressor(cc)
+        if rt is None:
+            return None
+        acct_id, _ = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
+        models = self.resolve_compression_catalog(rt, sync_timeout=3.0)
+        if not models:
+            return None
+        model = summary_model(rt['provider'], rt['model'], models)
+        if not model:
+            return None
+        q = self._quarantine_entry(acct_id, model)
+        if q and not q.get('tier_only'):
+            return None
+        strip_tier = bool(q and q.get('tier_only'))
+        # Check if compressor previously failed on this exact injected model without setting fallen_back latch
+        failed = getattr(cc, '_last_aux_model_failure_model', None)
+        if failed and failed == model and injected == model and not strip_tier:
+            self._record_model_failure(acct_id, model, had_service_tier=bool(getattr(cc, '_toolbox_had_tier', False)),
+                                       reason='summary_failure')
+            q = self._quarantine_entry(acct_id, model)
+            if q and not q.get('tier_only'):
+                return None
+            strip_tier = bool(q and q.get('tier_only'))
+        extra = compression_extra_body(rt['provider'], model, bool(models.get(model)), aux, strip_tier=strip_tier)
+        if existing in ('', injected):
+            cc.summary_model = model
+            cc._toolbox_summary = model
+            cc._toolbox_had_tier = bool(extra and 'service_tier' in extra)
+        return model, extra, acct_id, rt
+
+    def resolve_compression_catalog(self, rt, *, sync_timeout=3.0):
+        """Return ``{model: supports_fast}``: memory -> disk (stale-while-revalidate) -> bounded sync fetch."""
+        acct_id, persistable = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
+        key = catalog_key(self.home_key, rt['provider'], rt['base_url'], acct_id or rt['api_key'][:8])
+        now = time.time()
+        with self.lock:
+            cached = self.catalogs.get(key)
+            expired = cached is None or cached[0] <= now
+            need_bg = expired and key not in self.pending
+            if need_bg and cached is not None:
+                self.pending.add(key)
+        if cached is not None:
+            if need_bg:
+                threading.Thread(target=self.fetch, args=(key, rt, persistable, True),
+                                 daemon=True, name='toolbox-catalog').start()
+            return cached[1]
+        # Complete cold miss: one bounded synchronous fetch (models only, no /usage gate).
+        try:
+            models = catalog_models_only(rt, input_tokens=32768, output_tokens=8192, timeout=sync_timeout)
+        except Exception:
+            models = None
+        if models:
+            with self.lock:
+                self.remember(self.catalogs, key, (time.time() + CATALOG_TTL, models))
+            if persistable:
+                self._persist_catalog(key, models)
+            return models
+        with self.lock:
+            self.remember(self.catalogs, key, (time.time() + FAIL_TTL, {}))
+        return {}
+
+    def record_dispatch_expectation(self, *, provider, base_url, main_model, expected_model, account_id, extra_body):
+        with self.lock:
+            self._expected_compression = {
+                'ts': time.monotonic(),
+                'provider': provider,
+                'base_url': str(base_url or '').rstrip('/'),
+                'main_model': main_model,
+                'expected_model': expected_model,
+                'account_id': account_id,
+                'had_tier': bool(extra_body and 'service_tier' in extra_body),
+                'had_reasoning': bool(extra_body and 'reasoning' in extra_body),
+            }
+
+    def warm_catalog(self, **_):
+        """Best-effort background catalog warm-up on session open."""
+        try:
+            if self.health.get('disabled'):
+                return
+            for p, url in ENDPOINTS.items():
+                pass  # warmed lazily per active session route in turn_started
+        except Exception:
+            pass
+
+    def on_pre_auxiliary_call(self, *, aux_task=None, model=None, provider=None, base_url=None, **_):
+        """Layer 3 observer: verify every actual compression dispatch matches the expected same-subscription route."""
+        if aux_task != 'compression':
+            return
+        with self.lock:
+            exp = dict(self._expected_compression) if self._expected_compression else None
+        if not exp or (time.monotonic() - exp.get('ts', 0)) > 60.0:
+            return
+        norm_actual_url = str(base_url or '').rstrip('/')
+        norm_exp_url = exp['base_url']
+        if provider and exp['provider'] and provider != exp['provider']:
+            log.warning('Toolbox compression WRONG ROUTE: expected provider=%s model=%s, got provider=%s model=%s — disabling injection',
+                        exp['provider'], exp['expected_model'], provider, model)
+            self.set_health(seam='wrong-route', disabled=True, lastStatus='wrong-route',
+                            lastModel=model, reason=f'provider mismatch: {provider} != {exp["provider"]}')
+            return
+        if norm_actual_url and norm_exp_url and norm_actual_url != norm_exp_url:
+            log.warning('Toolbox compression WRONG ROUTE: expected base_url=%s, got base_url=%s — disabling injection',
+                        norm_exp_url, norm_actual_url)
+            self.set_health(seam='wrong-route', disabled=True, lastStatus='wrong-route',
+                            lastModel=model, reason='base_url mismatch')
+            return
+        if model and model == exp['main_model'] and model != exp['expected_model']:
+            with self.lock:
+                self.health['mismatchCount'] = int(self.health.get('mismatchCount') or 0) + 1
+                self.health['lastStatus'] = 'bypassed'
+                self.health['lastModel'] = model
+            log.warning('Toolbox compression BYPASSED: expected %s but dispatched main model %s',
+                        exp['expected_model'], model)
+            return
+        if model and model == exp['expected_model']:
+            self.set_health(lastStatus='ok', lastModel=model, lastError=None)
+
+    def on_post_auxiliary_call(self, *, aux_task=None, model=None, provider=None, api_duration=None,
+                               error=None, error_type=None, **_):
+        """Layer 3 observer: track latency and quarantine failing Toolbox-injected summary models."""
+        if aux_task != 'compression':
+            return
+        with self.lock:
+            exp = dict(self._expected_compression) if self._expected_compression else None
+        dur = float(api_duration) if isinstance(api_duration, (int, float)) else None
+        if error or error_type:
+            err_text = str(error or error_type)[:160]
+            if exp and model == exp['expected_model']:
+                self._record_model_failure(exp.get('account_id'), model,
+                                           had_service_tier=bool(exp.get('had_tier')), reason=err_text)
+            self.set_health(lastStatus='error', lastModel=model, lastDurationSec=dur, lastError=err_text)
+            return
+        if dur is not None and dur > SLOW_SUMMARY_SECONDS:
+            log.warning('Toolbox compression SLOW: model=%s duration=%.1fs had_tier=%s had_reasoning=%s',
+                        model, dur, exp.get('had_tier') if exp else None, exp.get('had_reasoning') if exp else None)
+            self.set_health(lastStatus='slow', lastModel=model, lastDurationSec=round(dur, 1), lastError=None)
+        elif model:
+            self.set_health(lastStatus='ok', lastModel=model,
+                            lastDurationSec=round(dur, 1) if dur is not None else None, lastError=None)
 
     def turn_started(self, session_id=''):
         """Once per turn: learn this session's route, resolve its team from the live catalog and point the
@@ -582,8 +1192,10 @@ class Team:
         self.apply(session_id, agent, rt, models)
 
     def models(self, rt, sid, agent):
-        """Cached catalog of this exact account, or None while the first fetch runs in the background."""
-        digest = hashlib.sha256(json.dumps([rt['provider'], rt['base_url'], rt['api_key']]).encode()).hexdigest()
+        """Cached catalog of this stable account, or None while the first fetch runs in the background."""
+        acct_id, persistable = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
+        digest = catalog_key(self.home_key, rt['provider'], rt['base_url'], acct_id or rt['api_key'][:8])
+        now = time.time()
         with self.lock:
             cached = self.catalogs.get(digest)
             if cached is None:
@@ -591,17 +1203,14 @@ class Team:
                     self.waiting.setdefault(digest, {})[sid] = weakref.ref(agent)
                 except TypeError:
                     pass
-            if (cached is None or cached[0] <= time.monotonic()) and digest not in self.pending:
+            if (cached is None or cached[0] <= now) and digest not in self.pending:
                 self.pending.add(digest)
-                threading.Thread(target=self.fetch, args=(digest, rt), daemon=True, name='toolbox-catalog').start()
+                threading.Thread(target=self.fetch, args=(digest, rt, persistable, False),
+                                 daemon=True, name='toolbox-catalog').start()
         return cached[1] if cached else None
 
     def apply(self, sid, agent, rt, models):
-        """Resolve every role to an exact model and set the compressor's summary model.
-
-        Prepared, automatic and manual compaction all read `summary_model`; the request keeps the main
-        route's provider, endpoint and key. A user-set auxiliary.compression.model, the official
-        main-model fallback latch and any model Toolbox did not set are left alone."""
+        """Resolve every role to an exact model and set the compressor's summary model."""
         if not models:
             return self.note(sid, None, 'unverified', reason='catalog unavailable')
         resolved = {}
@@ -614,48 +1223,59 @@ class Team:
             self.remember(self.resolved, sid, resolved)
         try:
             from agent.context_compressor import ContextCompressor
-            from hermes_cli.config import load_config_readonly
             cc = agent.context_compressor
-            aux = (load_config_readonly().get('auxiliary') or {}).get('compression') or {}
+            aux = _aux_compression_cfg()
         except Exception:
             return self.note(sid, None, 'official')
-        if not isinstance(cc, ContextCompressor) or aux.get('model') or getattr(cc, '_summary_model_fallen_back', False):
+        if (not isinstance(cc, ContextCompressor) or _aux_has_explicit_route(aux)
+                or getattr(cc, '_summary_model_fallen_back', False) or self.health.get('disabled')):
             return self.note(sid, getattr(cc, 'summary_model', None) or None, 'official')
         model = summary_model(rt['provider'], rt['model'], models)
+        acct_id, _ = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
+        q = self._quarantine_entry(acct_id, model) if model else None
+        if q and not q.get('tier_only'):
+            return self.note(sid, None, 'quarantined', reason=q.get('reason'))
         if model and cc.summary_model in ('', getattr(cc, '_toolbox_summary', None)):
             cc.summary_model = model
             cc._toolbox_summary = model
-            cc._toolbox_fast = self.fast_overrides(agent, rt, model, models)
-            install_fast(cc)
+            strip_tier = bool(q and q.get('tier_only'))
+            extra = compression_extra_body(rt['provider'], model, bool(models.get(model)), aux, strip_tier=strip_tier)
+            cc._toolbox_had_tier = bool(extra and 'service_tier' in extra)
         ours = bool(model and cc.summary_model == model)
         self.note(sid, cc.summary_model or None, 'cheap' if ours else 'official',
-                  fast=bool(ours and getattr(cc, '_toolbox_fast', None)))
+                  fast=bool(ours and models.get(model) and not (q and q.get('tier_only'))))
 
-    @staticmethod
-    def fast_overrides(agent, rt, model, models):
-        """Codex priority tier for the summary model when this account's catalog offers it, else None."""
-        if rt['provider'] != CODEX or not models.get(model):
-            return None
+    def fetch(self, digest, rt, persistable=False, models_only=False):
         try:
-            from agent.subagents.tuning import task_service_tier
-            return task_service_tier('fast', {**rt, 'model': model}, agent)['request_overrides'] or None
+            if models_only:
+                models = catalog_models_only(rt, input_tokens=32768, output_tokens=8192, timeout=8.0)
+            else:
+                models = catalog(rt, input_tokens=32768, output_tokens=8192)
+            ttl = CATALOG_TTL
         except Exception:
-            return None
-
-    def fetch(self, digest, rt):
-        try:
-            models, ttl = catalog(rt, input_tokens=32768, output_tokens=8192), 1800
-        except Exception:
-            models, ttl = {}, 300
+            # For compression fallback safety, retry model-only fetch before giving up.
+            try:
+                models = catalog_models_only(rt, input_tokens=32768, output_tokens=8192, timeout=5.0)
+                ttl = CATALOG_TTL
+            except Exception:
+                models, ttl = {}, FAIL_TTL
+        if models and persistable:
+            self._persist_catalog(digest, models)
         with self.lock:
-            self.remember(self.catalogs, digest, (time.monotonic() + ttl, models))
+            self.remember(self.catalogs, digest, (time.time() + ttl, models))
             self.pending.discard(digest)
             waiters = self.waiting.pop(digest, {})
+        expected_acct, _ = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
         for sid, ref in waiters.items():  # sessions whose first turn arrived before the catalog
             agent = ref()
             try:
-                if agent is not None and runtime(agent) == rt:
-                    self.apply(sid, agent, rt, models)
+                if agent is None:
+                    continue
+                cur = runtime(agent)
+                cur_acct, _ = account_identity(cur['provider'], cur['base_url'], cur['api_key'])
+                if (cur['provider'] == rt['provider'] and cur['base_url'] == rt['base_url']
+                        and cur['model'] == rt['model'] and cur_acct == expected_acct):
+                    self.apply(sid, agent, cur, models)
             except Exception:
                 pass
 
@@ -763,4 +1383,8 @@ def register(ctx):
     ctx.register_tool(name='subscription_team', toolset='subscription_team' if team.everywhere else 'desktop_ui',
                       schema=SCHEMA, handler=team.invoke, description=SCHEMA['description'],
                       default_platforms=() if team.everywhere else ('desktop',))
+    install_compression_seam(team)
+    ctx.register_hook('on_session_open', team.warm_catalog)
+    ctx.register_hook('pre_auxiliary_call', team.on_pre_auxiliary_call)
+    ctx.register_hook('post_auxiliary_call', team.on_post_auxiliary_call)
     return team

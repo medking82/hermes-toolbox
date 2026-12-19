@@ -112,7 +112,8 @@ class Surface(unittest.TestCase):
         def registered(state):
             seen = {}
             ctx = SimpleNamespace(state=state, register_rpc=lambda *a, **k: None,
-                                  register_tool=lambda **k: seen.update(k))
+                                  register_tool=lambda **k: seen.update(k),
+                                  register_hook=lambda *a, **k: None)
             team.register(ctx)
             return seen['toolset'], tuple(seen['default_platforms'])
         self.assertEqual(registered(State()), ('desktop_ui', ('desktop',)))
@@ -249,44 +250,209 @@ class Compression(unittest.TestCase):
 
 
 class FastTier(unittest.TestCase):
-    def make(self):
+    def make(self, **overrides):
         from agent.context_compressor import ContextCompressor
         cc = ContextCompressor.__new__(ContextCompressor)
-        cc.summary_model, cc.provider, cc.model, cc.base_url, cc.api_key, cc.api_mode = '', 'openai-codex', 'gpt-6.2-sol', 'u', 'k', 'codex_responses'
+        cc.summary_model = ''
+        cc.provider = 'openai-codex'
+        cc.model = 'gpt-6.3-astra'
+        cc.base_url = team.ENDPOINTS['openai-codex']
+        cc.api_key = 'k-token-1'
+        cc.api_mode = 'codex_responses'
         cc._summary_model_fallen_back = False
+        cc._last_aux_model_failure_model = None
+        for k, v in overrides.items():
+            setattr(cc, k, v)
         return cc
 
-    def test_priority_only_on_toolbox_summary_and_survives_copy(self):
-        import copy
-        from agent.context_compressor import ContextCompressor
-        cc = self.make()
-        cc.summary_model = cc._toolbox_summary = 'gpt-6.1-terra'
-        cc._toolbox_fast = {'service_tier': 'priority'}
-        team.install_fast(cc)
-        team.install_fast(cc)  # idempotent
-        self.assertIsInstance(cc, ContextCompressor)
-        self.assertIs(type(cc).__mro__[1], ContextCompressor, 'one thin subclass, not stacked')
-        kw = {'task': 'compression'}
-        cc._apply_summary_route(kw)
-        self.assertEqual((kw['model'], kw['extra_body']), ('gpt-6.1-terra', {'service_tier': 'priority'}))
-        worker = copy.copy(cc)          # the prepared pass's copy
-        worker.summary_model = ''        # e.g. official fallback on the copy only
-        kw = {'task': 'compression'}
-        worker._apply_summary_route(kw)
-        self.assertNotIn('extra_body', kw, 'copy uses its own state')
-        kw = {'task': 'compression'}
-        cc._apply_summary_route(kw, {'provider': 'x', 'model': 'y'})
-        self.assertNotIn('extra_body', kw, 'pinned stall fallback untouched')
-        cc.summary_model = 'user-picked'
-        kw = {'task': 'compression'}
-        cc._apply_summary_route(kw)
-        self.assertNotIn('extra_body', kw)
+    def make_jwt(self, account_id):
+        import base64
+        hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b'=').decode()
+        body = base64.urlsafe_b64encode(
+            json.dumps({'https://api.openai.com/auth': {'chatgpt_account_id': account_id}}).encode()
+        ).rstrip(b'=').decode()
+        return f'{hdr}.{body}.sig'
 
-    def test_fast_only_for_codex_with_catalog_tier(self):
-        rt = dict(provider='anthropic', model='claude-opus-5-5', api_key='k', base_url='u', api_mode='anthropic_messages')
-        self.assertIsNone(team.Team.fast_overrides(None, rt, 'claude-haiku-5-5', CLAUDE_CAT))
-        rt = dict(rt, provider='openai-codex')
-        self.assertIsNone(team.Team.fast_overrides(None, rt, 'gpt-6-luna', CODEX_CAT), 'catalog says no priority')
+    def test_class_level_seam_covers_detached_hygiene_and_respects_guards(self):
+        import copy, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            t = team.Team(SimpleNamespace(state=State()))
+            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
+            t.home_key = tmp
+            rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
+                      base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
+            aux_state = {'cfg': {}}
+            with patch.object(team, '_home_key', lambda: tmp), \
+                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
+                 patch.object(team, 'runtime_from_compressor', lambda cc: dict(rt)), \
+                 patch.object(team, 'account_identity', lambda p, u, k: ('acct-1', True)), \
+                 patch.object(team, '_aux_compression_cfg', lambda: aux_state['cfg']), \
+                 patch.object(team, 'catalog_models_only', lambda r, **kw: dict(CODEX_CAT)):
+                self.assertTrue(team.install_compression_seam(t))
+                try:
+                    # Detached hygiene ContextCompressor (pre_llm_call never ran!)
+                    cc = self.make()
+                    kw = {'task': 'compression'}
+                    cc._apply_summary_route(kw)
+                    self.assertEqual(kw['model'], 'gpt-6.1-terra')
+                    self.assertEqual(kw['extra_body'], {
+                        'service_tier': 'priority',
+                        'reasoning': {'enabled': True, 'effort': 'low'},
+                    })
+                    # copy.copy() prepared worker with official fallback latch stays untouched
+                    worker = copy.copy(cc)
+                    worker.summary_model = ''
+                    worker._summary_model_fallen_back = True
+                    kw_w = {'task': 'compression'}
+                    worker._apply_summary_route(kw_w)
+                    self.assertNotIn('extra_body', kw_w)
+                    self.assertNotEqual(kw_w.get('model'), 'gpt-6.1-terra')
+                    # Pinned stall fallback stays untouched
+                    kw_p = {'task': 'compression'}
+                    cc._apply_summary_route(kw_p, {'provider': 'x', 'model': 'y'})
+                    self.assertEqual(kw_p['model'], 'y')
+                    self.assertNotIn('extra_body', kw_p)
+                    # route_authoritative task stays untouched
+                    kw_a = {'task': 'compression:route_authoritative'}
+                    cc2 = self.make()
+                    cc2._apply_summary_route(kw_a)
+                    self.assertNotEqual(kw_a.get('model'), 'gpt-6.1-terra')
+                    # User explicit provider / base_url / model stays untouched
+                    for bad_aux in ({'provider': 'openrouter'}, {'base_url': 'https://example.com/v1'}, {'model': 'm1'}):
+                        aux_state['cfg'] = bad_aux
+                        cc3 = self.make()
+                        kw_u = {'task': 'compression'}
+                        cc3._apply_summary_route(kw_u)
+                        self.assertNotEqual(kw_u.get('model'), 'gpt-6.1-terra', bad_aux)
+                        self.assertNotIn('extra_body', kw_u, bad_aux)
+                    # Explicit reasoning_effort preserves user reasoning (no override)
+                    aux_state['cfg'] = {'provider': 'auto', 'reasoning_effort': 'high'}
+                    cc4 = self.make()
+                    kw_r = {'task': 'compression'}
+                    cc4._apply_summary_route(kw_r)
+                    self.assertEqual(kw_r['model'], 'gpt-6.1-terra')
+                    self.assertEqual(kw_r['extra_body'], {'service_tier': 'priority'})
+                finally:
+                    team.uninstall_compression_seam(tmp)
+
+    def test_multi_profile_isolation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp_on, tempfile.TemporaryDirectory() as tmp_off:
+            t = team.Team(SimpleNamespace(state=State()))
+            t.cache_path = Path(tmp_on) / team.CATALOG_CACHE_FILE
+            t.home_key = tmp_on
+            with patch.object(team, '_home_key', lambda: tmp_on), \
+                 patch.object(team, '_hermes_home_path', lambda: Path(tmp_on)):
+                self.assertTrue(team.install_compression_seam(t))
+            try:
+                # Another profile without Toolbox registered is a pure pass-through
+                with patch.object(team, '_home_key', lambda: tmp_off):
+                    cc = self.make()
+                    kw = {'task': 'compression'}
+                    cc._apply_summary_route(kw)
+                    self.assertNotIn('model', kw)
+                    self.assertNotIn('extra_body', kw)
+            finally:
+                team.uninstall_compression_seam(tmp_on)
+
+    def test_token_refresh_hits_disk_catalog_cache_without_tokens(self):
+        import os, stat, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            jwt1 = self.make_jwt('acct-stable-99')
+            jwt2 = self.make_jwt('acct-stable-99') + 'x'
+            calls = []
+            def fake_models_only(rt, **kw):
+                calls.append(rt['api_key'])
+                return {'gpt-6.3-astra': True, 'gpt-6.1-terra': True}
+            with patch.object(team, '_home_key', lambda: tmp), \
+                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
+                 patch.object(team, 'catalog_models_only', fake_models_only):
+                t1 = team.Team(SimpleNamespace(state=State()))
+                rt1 = dict(provider='openai-codex', model='gpt-6.3-astra', api_key=jwt1,
+                           base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
+                m1 = t1.resolve_compression_catalog(rt1, sync_timeout=1.0)
+                self.assertEqual(m1, {'gpt-6.3-astra': True, 'gpt-6.1-terra': True})
+                self.assertEqual(len(calls), 1)
+                # Disk cache exists, mode 0600, contains NO token
+                cache_file = Path(tmp) / team.CATALOG_CACHE_FILE
+                self.assertTrue(cache_file.exists())
+                self.assertEqual(stat.S_IMODE(os.stat(cache_file).st_mode), 0o600)
+                raw = cache_file.read_text(encoding='utf-8')
+                self.assertNotIn(jwt1, raw)
+                # New Team instance (restart) + rotated token (jwt2, same account_id) -> immediate disk hit
+                t2 = team.Team(SimpleNamespace(state=State()))
+                rt2 = dict(rt1, api_key=jwt2)
+                m2 = t2.resolve_compression_catalog(rt2, sync_timeout=1.0)
+                self.assertEqual(m2, {'gpt-6.3-astra': True, 'gpt-6.1-terra': True})
+                self.assertEqual(len(calls), 1, 'no re-fetch on token refresh or restart')
+
+    def test_quarantine_strips_tier_then_blocks_model_loop(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            t = team.Team(SimpleNamespace(state=State()))
+            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
+            t.home_key = tmp
+            rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
+                      base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
+            with patch.object(team, 'runtime_from_compressor', lambda cc: dict(rt)), \
+                 patch.object(team, 'account_identity', lambda p, u, k: ('acct-q', False)), \
+                 patch.object(team, '_aux_compression_cfg', lambda: {}), \
+                 patch.object(team, 'catalog_models_only', lambda r, **kw: dict(CODEX_CAT)):
+                # 1. First failure on injected model WITH service_tier -> strips tier first
+                cc = self.make(summary_model='gpt-6.1-terra', _toolbox_summary='gpt-6.1-terra',
+                               _toolbox_had_tier=True, _summary_model_fallen_back=True,
+                               _last_aux_model_failure_model='gpt-6.1-terra')
+                self.assertIsNone(t.prepare_compression(cc, {'task': 'compression'}))
+                # After latch cleared, retries Terra WITHOUT service_tier
+                cc_retry = self.make()
+                res = t.prepare_compression(cc_retry, {'task': 'compression'})
+                self.assertIsNotNone(res)
+                self.assertEqual(res[0], 'gpt-6.1-terra')
+                self.assertNotIn('service_tier', res[1] or {})
+                # 2. Second failure -> full 30m quarantine prevents loop
+                cc_retry._summary_model_fallen_back = True
+                cc_retry._last_aux_model_failure_model = 'gpt-6.1-terra'
+                self.assertIsNone(t.prepare_compression(cc_retry, {'task': 'compression'}))
+                cc_after = self.make()
+                self.assertIsNone(t.prepare_compression(cc_after, {'task': 'compression'}))
+
+    def test_runtime_observer_probe_statuses_and_wrong_route_disables(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        t.record_dispatch_expectation(
+            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
+            main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
+            account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': True, 'effort': 'low'}},
+        )
+        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
+                                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
+        self.assertEqual(t.health['lastStatus'], 'ok')
+        t.on_post_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
+                                 provider='openai-codex', api_duration=42.5)
+        self.assertEqual(t.health['lastStatus'], 'slow')
+        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.3-astra',
+                                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
+        self.assertEqual(t.health['lastStatus'], 'bypassed')
+        self.assertEqual(t.health['mismatchCount'], 1)
+        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
+                                provider='openrouter', base_url='https://openrouter.ai/api/v1')
+        self.assertTrue(t.health['disabled'])
+        self.assertEqual(t.health['seam'], 'wrong-route')
+
+    def test_compression_extra_body_by_provider(self):
+        self.assertEqual(
+            team.compression_extra_body('openai-codex', 'gpt-6.1-terra', True),
+            {'service_tier': 'priority', 'reasoning': {'enabled': True, 'effort': 'low'}},
+        )
+        self.assertEqual(
+            team.compression_extra_body('openai-codex', 'gpt-6-luna', False),
+            {'reasoning': {'enabled': True, 'effort': 'low'}},
+        )
+        self.assertIsNone(team.compression_extra_body('anthropic', 'claude-haiku-5-5', False))
+        self.assertIsNone(team.compression_extra_body('magpie', 'agy-cli/gemini-helium', False))
 
 
 class PanelRoute(unittest.TestCase):

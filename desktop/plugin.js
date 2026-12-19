@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.4.0'
+const version = '5.5.0'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],
@@ -28,6 +28,8 @@ const L = {
   s_loading: ['reading the model list', '正在读取模型目录', '正在讀取模型目錄'],
   s_official: ['Hermes default', 'Hermes 默认', 'Hermes 預設'],
   s_unverified: ['account not verified, Hermes default', '账号无法核实，用 Hermes 默认', '帳號無法核實，用 Hermes 預設'],
+  s_quarantined: ['cooling down after error, Hermes default', '出错冷却中，用 Hermes 默认', '出錯冷卻中，用 Hermes 預設'],
+  compWarn: ['Compression check: {status}', '压缩自检：{status}', '壓縮自檢：{status}'],
   notEligible: ['This model is not on a subscription route, so there is no team. Use direct Codex or Claude, or Magpie codex/, claude/, agy-cli/, Athena or Themis.',
     '当前模型不走订阅路由，没有可用团队。请用直连 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。',
     '目前模型不走訂閱路由，沒有可用團隊。請用直連 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。'],
@@ -183,6 +185,9 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
           line('review', data.delegate, who('review'), roles.review?.model === route.model ? t('main') : ''))),
       ok && toggle('jev', t('jev'), t('jevHelp')),
       ok && s.state && h('div', { role: 'list', title: s.reason || undefined }, line('summary', true, s.model || '', summaryNote)),
+      data.compressionHealth && ((data.compressionHealth.seam && data.compressionHealth.seam !== 'ok') || ['bypassed', 'wrong-route', 'error', 'slow'].includes(data.compressionHealth.lastStatus)) &&
+        h('p', { role: 'alert', style: { ...quiet, margin: 0 }, title: data.compressionHealth.reason || data.compressionHealth.lastError || undefined },
+          fill(t('compWarn'), { status: data.compressionHealth.seam !== 'ok' ? data.compressionHealth.seam : data.compressionHealth.lastStatus })),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
         (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + `${(last.ms / 1000).toFixed(1)} ${t('sec')}`),
       explain && data.defaults && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('byDefaultHelp')),
