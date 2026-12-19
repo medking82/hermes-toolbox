@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.5.0'
+const version = '5.5.1'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],

@@ -298,7 +298,7 @@ class FastTier(unittest.TestCase):
                     self.assertEqual(kw['model'], 'gpt-6.1-terra')
                     self.assertEqual(kw['extra_body'], {
                         'service_tier': 'priority',
-                        'reasoning': {'enabled': True, 'effort': 'low'},
+                        'reasoning': {'enabled': False},
                     })
                     # copy.copy() prepared worker with official fallback latch stays untouched
                     worker = copy.copy(cc)
@@ -404,8 +404,9 @@ class FastTier(unittest.TestCase):
                  patch.object(team, 'catalog_models_only', lambda r, **kw: dict(CODEX_CAT)):
                 # 1. First failure on injected model WITH service_tier -> strips tier first
                 cc = self.make(summary_model='gpt-6.1-terra', _toolbox_summary='gpt-6.1-terra',
-                               _toolbox_had_tier=True, _summary_model_fallen_back=True,
+                               _summary_model_fallen_back=True,
                                _last_aux_model_failure_model='gpt-6.1-terra')
+                t._last_had_tier[('acct-q', 'gpt-6.1-terra')] = True
                 self.assertIsNone(t.prepare_compression(cc, {'task': 'compression'}))
                 # After latch cleared, retries Terra WITHOUT service_tier
                 cc_retry = self.make()
@@ -422,34 +423,125 @@ class FastTier(unittest.TestCase):
 
     def test_runtime_observer_probe_statuses_and_wrong_route_disables(self):
         t = team.Team(SimpleNamespace(state=State()))
-        t.record_dispatch_expectation(
-            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
-            main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
-            account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': True, 'effort': 'low'}},
-        )
+        def expect():
+            t.record_dispatch_expectation(
+                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
+                main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
+                account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': False}},
+            )
+        expect()
         t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
                                 provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
         self.assertEqual(t.health['lastStatus'], 'ok')
         t.on_post_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
                                  provider='openai-codex', api_duration=42.5)
         self.assertEqual(t.health['lastStatus'], 'slow')
+        expect()
         t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.3-astra',
                                 provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
         self.assertEqual(t.health['lastStatus'], 'bypassed')
         self.assertEqual(t.health['mismatchCount'], 1)
+        expect()
         t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
                                 provider='openrouter', base_url='https://openrouter.ai/api/v1')
         self.assertTrue(t.health['disabled'])
         self.assertEqual(t.health['seam'], 'wrong-route')
 
+    def test_concurrent_overlapping_compressions_and_wire_fields(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        # Two overlapping requests on the same Team instance
+        t.record_dispatch_expectation(
+            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
+            main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
+            account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': False}},
+        )
+        t.on_pre_auxiliary_call(
+            aux_task='compression', model='gpt-6.1-terra',
+            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
+            api_request_id='req-1',
+            request={'body': {'service_tier': 'priority', 'reasoning': {'effort': 'none'}}},
+        )
+        t.record_dispatch_expectation(
+            provider='anthropic', base_url=team.ENDPOINTS['anthropic'],
+            main_model='claude-opus-5-5', expected_model='claude-haiku-5-5',
+            account_id='acct-2', extra_body=None,
+        )
+        t.on_pre_auxiliary_call(
+            aux_task='compression', model='claude-haiku-5-5',
+            provider='anthropic', base_url=team.ENDPOINTS['anthropic'],
+            api_request_id='req-2',
+            request={'body': {}},
+        )
+        self.assertFalse(t.health['disabled'], 'overlapping routes must not falsely trigger wrong-route')
+        with self.assertLogs(team.log.name, level='WARNING') as cm:
+            t.on_post_auxiliary_call(
+                aux_task='compression', model='gpt-6.1-terra',
+                provider='openai-codex', api_duration=45.2, api_request_id='req-1',
+            )
+        self.assertTrue(any('wire_tier=priority' in m and "wire_reasoning={'effort': 'none'}" in m for m in cm.output))
+        t.on_post_auxiliary_call(
+            aux_task='compression', model='claude-haiku-5-5',
+            provider='anthropic', api_duration=3.1, api_request_id='req-2',
+        )
+        self.assertEqual(t.health['lastStatus'], 'ok')
+        self.assertEqual(len(t._inflight_compressions), 0)
+
+    def test_cold_catalog_miss_deduplicates_concurrent_fetches(self):
+        import tempfile, threading
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            gate = threading.Event()
+            def slow_models_only(rt, **kw):
+                calls.append(1)
+                gate.wait(1.0)
+                return {'gpt-6.3-astra': True, 'gpt-6.1-terra': True}
+            with patch.object(team, '_home_key', lambda: tmp), \
+                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
+                 patch.object(team, 'catalog_models_only', slow_models_only):
+                t = team.Team(SimpleNamespace(state=State()))
+                rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
+                          base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
+                results = []
+                def worker():
+                    results.append(t.resolve_compression_catalog(rt, sync_timeout=2.0))
+                t1 = threading.Thread(target=worker)
+                t2 = threading.Thread(target=worker)
+                t1.start(); t2.start()
+                threading.Event().wait(0.05)
+                gate.set()
+                t1.join(2.0); t2.join(2.0)
+                self.assertEqual(len(calls), 1, 'concurrent cold misses must share one fetch')
+                self.assertEqual(results, [{'gpt-6.3-astra': True, 'gpt-6.1-terra': True}] * 2)
+
+    def test_seam_fail_open_exception_sets_health_status(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            t = team.Team(SimpleNamespace(state=State()))
+            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
+            t.home_key = tmp
+            with patch.object(team, '_home_key', lambda: tmp), \
+                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)):
+                self.assertTrue(team.install_compression_seam(t))
+                try:
+                    with patch.object(t, 'prepare_compression', side_effect=RuntimeError('boom')):
+                        cc = self.make()
+                        kw = {'task': 'compression'}
+                        cc._apply_summary_route(kw)
+                    self.assertEqual(t.health['lastStatus'], 'seam-error')
+                    self.assertEqual(t.health['lastError'], 'RuntimeError')
+                finally:
+                    team.uninstall_compression_seam(tmp)
+
     def test_compression_extra_body_by_provider(self):
         self.assertEqual(
             team.compression_extra_body('openai-codex', 'gpt-6.1-terra', True),
-            {'service_tier': 'priority', 'reasoning': {'enabled': True, 'effort': 'low'}},
+            {'service_tier': 'priority', 'reasoning': {'enabled': False}},
         )
         self.assertEqual(
             team.compression_extra_body('openai-codex', 'gpt-6-luna', False),
-            {'reasoning': {'enabled': True, 'effort': 'low'}},
+            {'reasoning': {'enabled': False}},
         )
         self.assertIsNone(team.compression_extra_body('anthropic', 'claude-haiku-5-5', False))
         self.assertIsNone(team.compression_extra_body('magpie', 'agy-cli/gemini-helium', False))

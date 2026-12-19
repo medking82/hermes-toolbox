@@ -630,7 +630,9 @@ def compression_extra_body(provider, model, supports_fast, aux_cfg=None, *, stri
         if supports_fast and not strip_tier:
             body['service_tier'] = 'priority'
         if not _aux_has_explicit_reasoning(aux_cfg):
-            body['reasoning'] = {'enabled': True, 'effort': 'low'}
+            # enabled: False maps to {"effort": "none"} on models supporting none (e.g. gpt-6.1-terra),
+            # omitting summary:"auto" and encrypted_content to avoid long reasoning streams.
+            body['reasoning'] = {'enabled': False}
     # Claude Haiku: no fast tier, omit reasoning so provider uses its fast default safely.
     # AGY/Magpie: no fast tier or reasoning override (handled by Magpie).
     return body or None
@@ -728,7 +730,11 @@ def _wrapped_apply_summary_route(self, call_kwargs, pinned=None, *args, **kwargs
     try:
         chosen = team.prepare_compression(self, call_kwargs, pinned=pinned)
     except Exception as exc:
-        log.debug('Toolbox compression seam error (fail-open): %s', exc)
+        log.warning('Toolbox compression seam error (fail-open): %s', type(exc).__name__)
+        try:
+            team.set_health(lastStatus='seam-error', lastError=type(exc).__name__)
+        except Exception:
+            pass
         chosen = None
     if chosen is None:
         return orig(self, call_kwargs, pinned, *args, **kwargs)
@@ -743,7 +749,11 @@ def _wrapped_apply_summary_route(self, call_kwargs, pinned=None, *args, **kwargs
                 expected_model=model, account_id=account_id, extra_body=extra_body,
             )
     except Exception as exc:
-        log.debug('Toolbox compression extra_body error (fail-open): %s', exc)
+        log.warning('Toolbox compression extra_body error (fail-open): %s', type(exc).__name__)
+        try:
+            team.set_health(lastStatus='seam-error', lastError=type(exc).__name__)
+        except Exception:
+            pass
     return result
 
 
@@ -826,13 +836,15 @@ def install_compression_seam(team):
     # Run Layer 2 dry-run self-test while temporarily keeping team active
     team.set_health(seam='ok', disabled=False, reason=None)
     saved_health = dict(team.health)
-    saved_expect = dict(team._expected_compression)
+    saved_expect = list(team._pending_expectations)
+    saved_tls = getattr(team._tls, 'expect', None)
     try:
         st_ok, st_reason = _run_seam_self_test(team)
     except Exception as exc:
         st_ok, st_reason = False, f'self-test exception: {type(exc).__name__}'
     finally:
-        team._expected_compression = saved_expect
+        team._pending_expectations = saved_expect
+        team._tls.expect = saved_tls
     if not st_ok:
         team.set_health(seam='self-test-failed', disabled=True, reason=st_reason)
         log.warning('Hermes Toolbox compression self-test failed (hermes=%s): %s', _hermes_version(), st_reason)
@@ -866,7 +878,11 @@ class Team:
         self.everywhere = False
         self._jev_seen = {}   # session -> sha256(user_text) last sent to Jev (bounded)
         self._quarantine = {} # (account_key, model) -> {'until': ts, 'tier_only': bool, 'reason': str}
-        self._expected_compression = {}  # latest expected dispatch metadata for runtime probe
+        self._tls = threading.local()       # per-thread pending expectation handed to pre_auxiliary_call
+        self._pending_expectations = []     # bounded fallback list for cross-thread dispatch
+        self._inflight_compressions = {}    # api_request_id (or thread id) -> in-flight attempt metadata
+        self._last_had_tier = {}            # (account_key, model) -> bool (avoids mutating shared cc)
+        self._inflight_catalogs = {}        # catalog_key -> threading.Event for cold-miss dedup
         self.health = {
             'seam': 'uninstalled',
             'disabled': False,
@@ -1019,7 +1035,9 @@ class Team:
             if failed and injected and failed == injected:
                 rt = runtime_from_compressor(cc)
                 acct_id = account_identity(rt['provider'], rt['base_url'], rt['api_key'])[0] if rt else None
-                self._record_model_failure(acct_id, injected, had_service_tier=bool(getattr(cc, '_toolbox_had_tier', False)),
+                with self.lock:
+                    had_tier = bool(self._last_had_tier.get((acct_id or '', injected), False))
+                self._record_model_failure(acct_id, injected, had_service_tier=had_tier,
                                            reason='summary_fallback')
             return None
         if _is_route_authoritative(call_kwargs.get('task')):
@@ -1048,7 +1066,9 @@ class Team:
         # Check if compressor previously failed on this exact injected model without setting fallen_back latch
         failed = getattr(cc, '_last_aux_model_failure_model', None)
         if failed and failed == model and injected == model and not strip_tier:
-            self._record_model_failure(acct_id, model, had_service_tier=bool(getattr(cc, '_toolbox_had_tier', False)),
+            with self.lock:
+                had_tier = bool(self._last_had_tier.get((acct_id or '', model), False))
+            self._record_model_failure(acct_id, model, had_service_tier=had_tier,
                                        reason='summary_failure')
             q = self._quarantine_entry(acct_id, model)
             if q and not q.get('tier_only'):
@@ -1058,11 +1078,12 @@ class Team:
         if existing in ('', injected):
             cc.summary_model = model
             cc._toolbox_summary = model
-            cc._toolbox_had_tier = bool(extra and 'service_tier' in extra)
+            with self.lock:
+                self._last_had_tier[(acct_id or '', model)] = bool(extra and 'service_tier' in extra)
         return model, extra, acct_id, rt
 
     def resolve_compression_catalog(self, rt, *, sync_timeout=3.0):
-        """Return ``{model: supports_fast}``: memory -> disk (stale-while-revalidate) -> bounded sync fetch."""
+        """Return ``{model: supports_fast}``: memory -> disk (stale-while-revalidate) -> deduped sync fetch."""
         acct_id, persistable = account_identity(rt['provider'], rt['base_url'], rt['api_key'])
         key = catalog_key(self.home_key, rt['provider'], rt['base_url'], acct_id or rt['api_key'][:8])
         now = time.time()
@@ -1077,33 +1098,92 @@ class Team:
                 threading.Thread(target=self.fetch, args=(key, rt, persistable, True),
                                  daemon=True, name='toolbox-catalog').start()
             return cached[1]
-        # Complete cold miss: one bounded synchronous fetch (models only, no /usage gate).
-        try:
-            models = catalog_models_only(rt, input_tokens=32768, output_tokens=8192, timeout=sync_timeout)
-        except Exception:
-            models = None
-        if models:
-            with self.lock:
-                self.remember(self.catalogs, key, (time.time() + CATALOG_TTL, models))
-            if persistable:
-                self._persist_catalog(key, models)
-            return models
+        # Complete cold miss: deduplicate concurrent callers behind one Event.
         with self.lock:
-            self.remember(self.catalogs, key, (time.time() + FAIL_TTL, {}))
-        return {}
+            cached = self.catalogs.get(key)
+            if cached is not None:
+                return cached[1]
+            ev = self._inflight_catalogs.get(key)
+            owner = ev is None
+            if owner:
+                ev = threading.Event()
+                self._inflight_catalogs[key] = ev
+        if not owner:
+            ev.wait(timeout=max(0.5, float(sync_timeout)))
+            with self.lock:
+                cached = self.catalogs.get(key)
+            return cached[1] if cached is not None else {}
+        try:
+            try:
+                models = catalog_models_only(rt, input_tokens=32768, output_tokens=8192, timeout=sync_timeout)
+            except Exception:
+                models = None
+            if models:
+                with self.lock:
+                    self.remember(self.catalogs, key, (time.time() + CATALOG_TTL, models))
+                if persistable:
+                    self._persist_catalog(key, models)
+                return models
+            with self.lock:
+                self.remember(self.catalogs, key, (time.time() + FAIL_TTL, {}))
+            return {}
+        finally:
+            with self.lock:
+                self._inflight_catalogs.pop(key, None)
+            ev.set()
 
     def record_dispatch_expectation(self, *, provider, base_url, main_model, expected_model, account_id, extra_body):
+        exp = {
+            'ts': time.monotonic(),
+            'provider': provider,
+            'base_url': str(base_url or '').rstrip('/'),
+            'main_model': main_model,
+            'expected_model': expected_model,
+            'account_id': account_id,
+            'had_tier': bool(extra_body and 'service_tier' in extra_body),
+            'had_reasoning': bool(extra_body and 'reasoning' in extra_body),
+        }
+        self._tls.expect = exp
         with self.lock:
-            self._expected_compression = {
-                'ts': time.monotonic(),
-                'provider': provider,
-                'base_url': str(base_url or '').rstrip('/'),
-                'main_model': main_model,
-                'expected_model': expected_model,
-                'account_id': account_id,
-                'had_tier': bool(extra_body and 'service_tier' in extra_body),
-                'had_reasoning': bool(extra_body and 'reasoning' in extra_body),
-            }
+            self._pending_expectations.append(exp)
+            if len(self._pending_expectations) > 32:
+                del self._pending_expectations[:-32]
+
+    def _pop_expectation(self, *, provider=None, base_url=None, model=None):
+        now = time.monotonic()
+        exp = getattr(self._tls, 'expect', None)
+        if exp is not None:
+            self._tls.expect = None
+            if (now - exp.get('ts', 0)) <= 60.0:
+                with self.lock:
+                    if exp in self._pending_expectations:
+                        self._pending_expectations.remove(exp)
+                return exp
+        norm_url = str(base_url or '').rstrip('/')
+        with self.lock:
+            self._pending_expectations = [e for e in self._pending_expectations if (now - e.get('ts', 0)) <= 60.0]
+            for i in range(len(self._pending_expectations) - 1, -1, -1):
+                e = self._pending_expectations[i]
+                if ((not provider or e['provider'] == provider)
+                        and (not norm_url or e['base_url'] == norm_url)
+                        and (not model or model in (e['expected_model'], e['main_model']))):
+                    return self._pending_expectations.pop(i)
+        return None
+
+    @staticmethod
+    def _extract_wire_fields(request):
+        body = request.get('body') if isinstance(request, dict) and isinstance(request.get('body'), dict) else {}
+        extra = body.get('extra_body') if isinstance(body.get('extra_body'), dict) else {}
+        tier = body.get('service_tier') or extra.get('service_tier')
+        reasoning = body.get('reasoning') or extra.get('reasoning')
+        return tier, reasoning
+
+    def _prune_inflight(self, now):
+        stale = [k for k, v in self._inflight_compressions.items() if (now - v.get('ts', 0)) > 600.0]
+        for k in stale:
+            self._inflight_compressions.pop(k, None)
+        while len(self._inflight_compressions) > 64:
+            self._inflight_compressions.pop(next(iter(self._inflight_compressions)))
 
     def warm_catalog(self, **_):
         """Best-effort background catalog warm-up on session open."""
@@ -1115,14 +1195,25 @@ class Team:
         except Exception:
             pass
 
-    def on_pre_auxiliary_call(self, *, aux_task=None, model=None, provider=None, base_url=None, **_):
+    def on_pre_auxiliary_call(self, *, aux_task=None, model=None, provider=None, base_url=None,
+                              api_request_id=None, request=None, **_):
         """Layer 3 observer: verify every actual compression dispatch matches the expected same-subscription route."""
         if aux_task != 'compression':
             return
-        with self.lock:
-            exp = dict(self._expected_compression) if self._expected_compression else None
-        if not exp or (time.monotonic() - exp.get('ts', 0)) > 60.0:
+        exp = self._pop_expectation(provider=provider, base_url=base_url, model=model)
+        wire_tier, wire_reasoning = self._extract_wire_fields(request)
+        if exp is None:
             return
+        attempt_key = str(api_request_id) if api_request_id else f'tid:{threading.get_ident()}'
+        record = {
+            **exp,
+            'ts': time.monotonic(),
+            'wire_tier': wire_tier,
+            'wire_reasoning': wire_reasoning,
+        }
+        with self.lock:
+            self._prune_inflight(record['ts'])
+            self._inflight_compressions[attempt_key] = record
         norm_actual_url = str(base_url or '').rstrip('/')
         norm_exp_url = exp['base_url']
         if provider and exp['provider'] and provider != exp['provider']:
@@ -1149,23 +1240,31 @@ class Team:
             self.set_health(lastStatus='ok', lastModel=model, lastError=None)
 
     def on_post_auxiliary_call(self, *, aux_task=None, model=None, provider=None, api_duration=None,
-                               error=None, error_type=None, **_):
+                               error=None, error_type=None, api_request_id=None, **_):
         """Layer 3 observer: track latency and quarantine failing Toolbox-injected summary models."""
         if aux_task != 'compression':
             return
+        attempt_key = str(api_request_id) if api_request_id else f'tid:{threading.get_ident()}'
         with self.lock:
-            exp = dict(self._expected_compression) if self._expected_compression else None
+            exp = self._inflight_compressions.pop(attempt_key, None)
         dur = float(api_duration) if isinstance(api_duration, (int, float)) else None
         if error or error_type:
             err_text = str(error or error_type)[:160]
             if exp and model == exp['expected_model']:
+                had_tier = bool(exp.get('wire_tier') or exp.get('had_tier'))
                 self._record_model_failure(exp.get('account_id'), model,
-                                           had_service_tier=bool(exp.get('had_tier')), reason=err_text)
+                                           had_service_tier=had_tier, reason=err_text)
             self.set_health(lastStatus='error', lastModel=model, lastDurationSec=dur, lastError=err_text)
             return
         if dur is not None and dur > SLOW_SUMMARY_SECONDS:
-            log.warning('Toolbox compression SLOW: model=%s duration=%.1fs had_tier=%s had_reasoning=%s',
-                        model, dur, exp.get('had_tier') if exp else None, exp.get('had_reasoning') if exp else None)
+            log.warning(
+                'Toolbox compression SLOW: model=%s duration=%.1fs wire_tier=%s wire_reasoning=%s had_tier=%s had_reasoning=%s',
+                model, dur,
+                exp.get('wire_tier') if exp else None,
+                exp.get('wire_reasoning') if exp else None,
+                exp.get('had_tier') if exp else None,
+                exp.get('had_reasoning') if exp else None,
+            )
             self.set_health(lastStatus='slow', lastModel=model, lastDurationSec=round(dur, 1), lastError=None)
         elif model:
             self.set_health(lastStatus='ok', lastModel=model,
@@ -1240,7 +1339,8 @@ class Team:
             cc._toolbox_summary = model
             strip_tier = bool(q and q.get('tier_only'))
             extra = compression_extra_body(rt['provider'], model, bool(models.get(model)), aux, strip_tier=strip_tier)
-            cc._toolbox_had_tier = bool(extra and 'service_tier' in extra)
+            with self.lock:
+                self._last_had_tier[(acct_id or '', model)] = bool(extra and 'service_tier' in extra)
         ours = bool(model and cc.summary_model == model)
         self.note(sid, cc.summary_model or None, 'cheap' if ours else 'official',
                   fast=bool(ours and models.get(model) and not (q and q.get('tier_only'))))

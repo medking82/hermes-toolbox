@@ -16,7 +16,7 @@ import re
 import threading
 import time
 
-VERSION = '5.5.0'
+VERSION = '5.5.1'
 PRESETS = ('off', 'smart', 'deep')
 DEFAULTS = {'preset': 'off', 'neo': True, 'ai': False}
 STATE_KEY = 'settings_v4'
