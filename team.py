@@ -487,6 +487,7 @@ class Team:
         self.pending = set()
         self.waiting = {}   # route digest -> {session: weakref(agent)} applied when the catalog arrives
         self.everywhere = False  # the tool was registered for every surface at load (profile default on)
+        self._jev_seen = {}  # session -> sha256(user_text) last sent to Jev (bounded)
 
     @staticmethod
     def state_id(key):
@@ -678,21 +679,34 @@ class Team:
             parts.append(HINT_DELEGATE)
         wanted = ' '.join(parts)
         note = '' if seen == wanted else wanted
-        if flags.get('jev') and user_text:
-            jev_note = self._jev_advice(user_text, flags)
-            if jev_note:
-                return f'{note}\n{jev_note}' if note else jev_note
+        eff = {
+            'moa': bool(flags['moa']),
+            'delegate': bool(flags['delegate'] and 'delegate_task' in agent.valid_tool_names),
+        }
+        if flags.get('jev') and user_text and any(eff.values()):
+            text_hash = hashlib.sha256(str(user_text).encode('utf-8')).hexdigest()
+            with self.lock:
+                dup = self._jev_seen.get(session_id) == text_hash
+                if not dup:
+                    self.remember(self._jev_seen, session_id, text_hash)
+            if not dup:
+                jev_note = self._jev_advice(user_text, eff)
+                if jev_note:
+                    return f'{note}\n{jev_note}' if note else jev_note
         return note
 
     @staticmethod
     def _jev_advice(user_text, flags):
         try:
             from . import jev_gate
-            from hermes_cli.config import load_config_readonly
 
-            base, _ = magpie_config()
-            cfg = (load_config_readonly().get('providers') or {}).get(MAGPIE) or {}
-            key = str(cfg.get('api_key') or '')
+            cfg_magpie = {}
+            try:
+                from hermes_cli.config import load_config_readonly
+                cfg_magpie = ((load_config_readonly() or {}).get('providers') or {}).get(MAGPIE) or {}
+            except Exception:
+                cfg_magpie = {}
+            base, key = jev_gate.resolve_gateway(cfg_magpie=cfg_magpie)
             if not base or not key:
                 return ''
             return jev_gate.advise_turn(user_text, flags=flags, base_url=base, api_key=key)

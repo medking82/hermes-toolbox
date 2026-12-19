@@ -7,14 +7,20 @@ Strictly fail-open: never blocks, retries, or raises into the user turn.
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
 from typing import Any, Callable, Mapping
+from urllib.parse import urlparse
 
+DEFAULT_BASE_URL = 'http://127.0.0.1:3425/v1'
 DEFAULT_MODEL = 'typesafe/jev-latest'
 DEFAULT_THRESHOLD = 0.85
-DEFAULT_TIMEOUT = 2.0
+DEFAULT_TIMEOUT = 1.0
+MAX_RESPONSE_BYTES = 65536
 MIN_CHARS = 24
 MAX_CHARS = 2000
+_LOOPBACK_HOSTS = frozenset(('127.0.0.1', 'localhost', '::1'))
 
 _SECRET_RE = re.compile(
     r'(?:sk-[A-Za-z0-9_-]{12,}|gh[opsu]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}'
@@ -41,55 +47,104 @@ _QUESTIONS = {
 }
 
 
+def resolve_gateway(
+    base_url: str = '',
+    api_key: str = '',
+    cfg_magpie: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Resolve local loopback Magpie /v1 URL and gateway caller key.
+
+    Matches skill-advisor's gateway auth model (MAGPIE_API_KEY, default 'magpie'),
+    does not depend on providers.magpie.models, and never reads upstream Typesafe keys.
+    """
+    cfg = cfg_magpie if isinstance(cfg_magpie, Mapping) else {}
+    raw_base = (
+        str(base_url or '').strip()
+        or str(cfg.get('base_url') or '').strip()
+        or os.environ.get('MAGPIE_BASE_URL', '').strip()
+        or DEFAULT_BASE_URL
+    ).rstrip('/')
+    parsed = urlparse(raw_base)
+    if parsed.scheme not in ('http', 'https') or (parsed.hostname or '').lower() not in _LOOPBACK_HOSTS:
+        return ('', '')
+    key = (
+        str(api_key or '').strip()
+        or os.environ.get('MAGPIE_API_KEY', '').strip()
+        or str(cfg.get('api_key') or '').strip()
+        or 'magpie'
+    )
+    return (raw_base, key)
+
+
 def sanitize_text(text: str) -> str:
+    """Redact secrets before egress. Fail-closed if the redactor is missing or errors."""
     trimmed = ' '.join(str(text or '').split())[:MAX_CHARS]
     try:
         from agent.redact import redact_for_egress  # type: ignore
-
-        trimmed = redact_for_egress(trimmed)
-    except ImportError:
-        pass
+    except Exception:
+        return ''
+    try:
+        trimmed = redact_for_egress(trimmed, urls=True)
+    except TypeError:
+        try:
+            trimmed = redact_for_egress(trimmed)
+        except Exception:
+            return ''
     except Exception:
         return ''
     return _SECRET_RE.sub('[REDACTED]', trimmed)
 
 
+def _valid_probability(value: Any) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        f = float(value)
+    except OverflowError:
+        return None
+    if math.isfinite(f) and 0.0 <= f <= 1.0:
+        return f
+    return None
+
+
 def _extract_probability(answer: Any) -> float | None:
-    if isinstance(answer, (int, float)) and not isinstance(answer, bool):
-        return float(answer)
+    """Strictly parse System One noul answer shape: {'type': 'noul', 'noul': <0..1>}."""
     if not isinstance(answer, Mapping):
         return None
-    for key in ('probability', 'prob', 'score', 'p', 'yes'):
-        val = answer.get(key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            return float(val)
-    if isinstance(answer.get('value'), Mapping):
-        return _extract_probability(answer['value'])
-    return None
+    if set(answer.keys()) != {'type', 'noul'} or answer.get('type') != 'noul':
+        return None
+    return _valid_probability(answer.get('noul'))
 
 
 def _default_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     import httpx
 
-    with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False) as http:
-        resp = http.post(url, headers=headers, json=payload)
-        resp.raise_for_status()
-        return resp.json()
+    budget = httpx.Timeout(timeout, connect=min(timeout, 0.4))
+    with httpx.Client(timeout=budget, trust_env=False, follow_redirects=False) as http:
+        with http.stream('POST', url, headers=headers, json=payload) as resp:
+            resp.raise_for_status()
+            buf = bytearray()
+            for chunk in resp.iter_bytes():
+                buf.extend(chunk)
+                if len(buf) > MAX_RESPONSE_BYTES:
+                    raise ValueError('Response too large')
+    return json.loads(buf.decode('utf-8'))
 
 
 def advise_turn(
     user_text: str,
     *,
     flags: Mapping[str, bool],
-    base_url: str,
-    api_key: str,
+    base_url: str = '',
+    api_key: str = '',
     model: str = DEFAULT_MODEL,
     timeout: float = DEFAULT_TIMEOUT,
     threshold: float = DEFAULT_THRESHOLD,
     transport: Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]] | None = None,
 ) -> str:
     """Return a concise 1-line advisory note for high-confidence Jev hits, or ''."""
-    if not base_url or not api_key:
+    base, key = resolve_gateway(base_url=base_url, api_key=api_key)
+    if not base or not key:
         return ''
     want_moa = bool(flags.get('moa'))
     want_del = bool(flags.get('delegate'))
@@ -111,8 +166,8 @@ def advise_turn(
             qtype, instr = _QUESTIONS[qname]
             questions[qname] = {'type': qtype, 'instructions': instr}
 
-    url = base_url.rstrip('/') + '/systemone'
-    headers = {'Authorization': 'Bearer ' + api_key, 'User-Agent': 'hermes-toolbox'}
+    url = base.rstrip('/') + '/systemone'
+    headers = {'Authorization': 'Bearer ' + key, 'User-Agent': 'hermes-toolbox'}
     payload = {'model': model, 'state': {'message': state_text}, 'questions': questions}
     sender = transport or _default_transport
     try:
@@ -123,9 +178,7 @@ def advise_turn(
     if not isinstance(body, Mapping):
         return ''
     answers = body.get('answers')
-    if not isinstance(answers, Mapping):
-        answers = body.get('results') if isinstance(body.get('results'), Mapping) else {}
-    if not answers:
+    if not isinstance(answers, Mapping) or set(answers.keys()) != set(questions.keys()):
         return ''
 
     suggestions: list[str] = []

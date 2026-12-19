@@ -358,8 +358,9 @@ class JevGateTests(unittest.TestCase):
         seen = {}
         def fake_transport(url, headers, payload, timeout):
             seen['url'] = url
+            seen['model'] = payload['model']
             seen['questions'] = list(payload['questions'].keys())
-            return {'answers': {'need_moa_advice': {'probability': 0.91}}}
+            return {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.91}}}
         out = gate.advise_turn(
             'We have contradictory evidence across two logs on a complex race condition.',
             flags={'moa': True, 'delegate': False},
@@ -368,13 +369,18 @@ class JevGateTests(unittest.TestCase):
             transport=fake_transport,
         )
         self.assertEqual(seen['url'], 'http://127.0.0.1:3425/v1/systemone')
+        self.assertEqual(seen['model'], 'typesafe/jev-latest')
         self.assertEqual(seen['questions'], ['need_moa_advice'])
         self.assertIn('role=advise', out)
 
     def test_low_prob_injects_nothing(self):
         gate = self._load_gate()
         def fake_transport(url, headers, payload, timeout):
-            return {'answers': {'need_moa_advice': 0.4, 'need_delegation': 0.3, 'need_review': 0.2}}
+            return {'answers': {
+                'need_moa_advice': {'type': 'noul', 'noul': 0.4},
+                'need_delegation': {'type': 'noul', 'noul': 0.3},
+                'need_review': {'type': 'noul', 'noul': 0.2},
+            }}
         out = gate.advise_turn(
             'Please check this moderately sized message with low complexity.',
             flags={'moa': True, 'delegate': True},
@@ -396,6 +402,89 @@ class JevGateTests(unittest.TestCase):
             transport=boom,
         )
         self.assertEqual(out, '')
+
+    def test_live_systemone_noul_shape_and_threshold(self):
+        gate = self._load_gate()
+        def fake_transport(url, headers, payload, timeout):
+            return {
+                'model': 'jev-1.14.0',
+                'answers': {
+                    'need_moa_advice': {'type': 'noul', 'noul': 0.85},
+                    'need_delegation': {'type': 'noul', 'noul': 0.849},
+                    'need_review': {'type': 'noul', 'noul': 0.2},
+                },
+            }
+        out = gate.advise_turn(
+            'Design a multi-tenant RAG migration with contradictory benchmark results.',
+            flags={'moa': True, 'delegate': True},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=fake_transport,
+        )
+        self.assertIn('role=advise', out)
+        self.assertNotIn('research/implement', out)
+        self.assertNotIn('review', out)
+
+    def test_strict_noul_validation_rejects_bad_shapes(self):
+        gate = self._load_gate()
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': float('nan')}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': float('inf')}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 1.5}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': -0.1}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': True}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 10 ** 400}))
+        self.assertIsNone(gate._extract_probability({'type': 'bool', 'noul': 0.95}))
+        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 0.95, 'extra': 1}))
+        self.assertIsNone(gate._extract_probability({'probability': 0.95}))
+        self.assertIsNone(gate._extract_probability({'score': 0.95}))
+        self.assertIsNone(gate._extract_probability(0.95))
+        self.assertEqual(gate._extract_probability({'type': 'noul', 'noul': 0.95}), 0.95)
+
+        def mismatched_keys(url, headers, payload, timeout):
+            return {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.95}}}
+        out = gate.advise_turn(
+            'Design a multi-tenant RAG migration with contradictory benchmark results.',
+            flags={'moa': True, 'delegate': True},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=mismatched_keys,
+        )
+        self.assertEqual(out, '')
+
+    def test_gateway_resolution_and_loopback_guard(self):
+        import os
+        gate = self._load_gate()
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(gate.resolve_gateway(cfg_magpie={}), ('http://127.0.0.1:3425/v1', 'magpie'))
+            self.assertEqual(gate.resolve_gateway(cfg_magpie={'api_key': 'cfg-k'}), ('http://127.0.0.1:3425/v1', 'cfg-k'))
+            self.assertEqual(gate.resolve_gateway(base_url='http://example.com/v1'), ('', ''))
+        with patch.dict(os.environ, {'MAGPIE_API_KEY': 'env-k'}, clear=True):
+            self.assertEqual(gate.resolve_gateway(cfg_magpie={'api_key': 'cfg-k'}), ('http://127.0.0.1:3425/v1', 'env-k'))
+
+    def test_sanitize_fails_closed_without_redactor(self):
+        gate = self._load_gate()
+        with patch.dict('sys.modules', {'agent.redact': None}):
+            self.assertEqual(gate.sanitize_text('This is a long enough prompt with no redactor installed.'), '')
+
+    def test_team_hint_dedup_and_effective_delegate_flag(self):
+        calls = []
+        fake_agent = SimpleNamespace(
+            provider='magpie', model='codex/gpt-6.2-sol', session_id='s1',
+            valid_tool_names={'subscription_team'},  # delegate_task intentionally absent
+        )
+        t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}})))
+        def record_jev(text, eff):
+            calls.append((text, eff))
+            return '[Jev gate] Consider subscription_team (role=advise) if helpful.'
+        t._jev_advice = record_jev
+        msg = 'Analyze this complex architecture tradeoff between two storage engines.'
+        with patch.object(team, 'live_parent', return_value=fake_agent):
+            out1 = t.hint('s1', [], user_text=msg)
+            out2 = t.hint('s1', [], user_text=msg)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], {'moa': True, 'delegate': False})
+        self.assertIn('[Jev gate]', out1)
+        self.assertNotIn('[Jev gate]', out2)
 
 
 if __name__ == '__main__':
