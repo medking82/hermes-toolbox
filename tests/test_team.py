@@ -323,18 +323,12 @@ class AgyFamily(unittest.TestCase):
     def test_roles_and_summary_model(self):
         main = 'agy-cli/gemini-4-neon'
         self.assertEqual(team.pick('magpie', main, 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
+        self.assertEqual(team.pick('magpie', 'agy-cli/gemini-helium', 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.pick('magpie', main, 'research', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
-        self.assertEqual(team.pick('magpie', main, 'implement', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-hydrogen')
+        self.assertEqual(team.pick('magpie', main, 'implement', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
         self.assertEqual(team.pick('magpie', main, 'analyze', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.pick('magpie', main, 'review', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.summary_model('magpie', main, AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
-
-    def test_implement_falls_back_to_helium_when_hydrogen_absent(self):
-        no_hydrogen = {k: v for k, v in AGY_MAGPIE_CAT.items() if 'hydrogen' not in k}
-        self.assertEqual(
-            team.pick('magpie', 'agy-cli/gemini-4-neon', 'implement', no_hydrogen),
-            'agy-cli/gemini-helium',
-        )
 
 
 if __name__ == '__main__':

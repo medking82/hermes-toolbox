@@ -29,7 +29,7 @@ PATTERNS = {
 # Strongest tier first; families in one tuple are peers.
 TIERS = {CODEX: (('astra',), ('sol',), ('terra',), ('luna',)),
          CLAUDE: (('mythos', 'fable'), ('opus',), ('sonnet',), ('haiku',)),
-         AGY: (('carbon',), ('neon',), ('hydrogen',), ('helium',))}
+         AGY: (('carbon',), ('neon',), ('helium',))}
 ROLES = ('advise', 'research', 'implement', 'analyze', 'review')
 DEFAULT_KEY = 'team_default'
 
@@ -79,7 +79,7 @@ def choices(kind, family):
         return dict(advise=advisors(kind, family), research=('terra',), implement=('terra',), analyze=('sol',), review=None)
     if kind == CLAUDE:
         return dict(advise=advisors(kind, family), research=('haiku',), implement=('sonnet',), analyze=('sonnet',), review=None)
-    return dict(advise=advisors(kind, family), research=('helium', 'hydrogen'), implement=('hydrogen', 'helium'), analyze=('neon',), review=None)
+    return dict(advise=advisors(kind, family), research=('helium',), implement=('helium',), analyze=('neon',), review=None)
 
 
 def latest(kind, family, catalog):
