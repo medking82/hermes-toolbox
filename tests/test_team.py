@@ -100,12 +100,12 @@ class Surface(unittest.TestCase):
 
     def test_profile_default_applies_until_the_chat_sets_its_own(self):
         r = self.control(name='moa', value=True, scope='profile')
-        self.assertEqual((r['defaults'], r['moa'], r['delegate']), ({'moa': True, 'delegate': False}, True, False))
+        self.assertEqual((r['defaults'], r['moa'], r['delegate']), ({'moa': True, 'delegate': False, 'jev': False}, True, False))
         self.assertIn('role=advise', self.team.hint('s1'), 'a chat with no record follows the profile default')
         self.control(name='moa', value=False)
         self.assertFalse(self.control()['moa'], 'the chat\'s own switch wins')
         self.assertTrue(self.control()['defaults']['moa'])
-        self.assertEqual(self.team.flags(''), {'moa': False, 'delegate': False}, 'no conversation, no team')
+        self.assertEqual(self.team.flags(''), {'moa': False, 'delegate': False, 'jev': False}, 'no conversation, no team')
         self.assertEqual(self.control(name='moa', value=True, scope='all')['error'], 'invalid')
 
     def test_tool_surface_follows_the_profile_default(self):
@@ -315,20 +315,87 @@ AGY_MAGPIE_CAT = {
 
 
 class AgyFamily(unittest.TestCase):
-    def test_classify_magpie_only(self):
+    def test_classify_magpie_only_and_rejects_hydrogen(self):
         self.assertEqual(team.classify('magpie', 'agy-cli/gemini-4-neon'), ('agy-cli', 'neon'))
         self.assertEqual(team.classify('magpie', 'agy-cli/gemini-helium'), ('agy-cli', 'helium'))
+        self.assertIsNone(team.classify('magpie', 'agy-cli/gemini-4-hydrogen'))
         self.assertIsNone(team.classify('agy-cli', 'gemini-4-neon'))
 
     def test_roles_and_summary_model(self):
         main = 'agy-cli/gemini-4-neon'
         self.assertEqual(team.pick('magpie', main, 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
+        self.assertEqual(team.pick('magpie', 'agy-cli/gemini-4-carbon', 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
         self.assertEqual(team.pick('magpie', 'agy-cli/gemini-helium', 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.pick('magpie', main, 'research', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
         self.assertEqual(team.pick('magpie', main, 'implement', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
         self.assertEqual(team.pick('magpie', main, 'analyze', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.pick('magpie', main, 'review', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
         self.assertEqual(team.summary_model('magpie', main, AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
+
+    def test_partial_toggle_preserves_default_inheritance(self):
+        st = State({team.DEFAULT_KEY: {'moa': True, 'delegate': True}})
+        t = team.Team(SimpleNamespace(state=st))
+        with patch.object(team, 'session_agent', lambda sid: None), patch.object(team, 'session_route', lambda sid: None):
+            t.control({'name': 'moa', 'value': False}, session_id='s-inherit')
+            saved = st[team.Team.state_id('s-inherit')]
+            self.assertEqual(saved, {'moa': False})
+            # Changing profile default for delegate still propagates to s-inherit!
+            t.control({'name': 'delegate', 'value': False, 'scope': 'profile'}, session_id='s-inherit')
+            self.assertEqual(t.flags('s-inherit')['moa'], False)
+            self.assertEqual(t.flags('s-inherit')['delegate'], False)
+
+
+class JevGateTests(unittest.TestCase):
+    def _load_gate(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('toolbox_jev_gate', Path(__file__).resolve().parent.parent / 'jev_gate.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_high_prob_injects_only_enabled_flags(self):
+        gate = self._load_gate()
+        seen = {}
+        def fake_transport(url, headers, payload, timeout):
+            seen['url'] = url
+            seen['questions'] = list(payload['questions'].keys())
+            return {'answers': {'need_moa_advice': {'probability': 0.91}}}
+        out = gate.advise_turn(
+            'We have contradictory evidence across two logs on a complex race condition.',
+            flags={'moa': True, 'delegate': False},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=fake_transport,
+        )
+        self.assertEqual(seen['url'], 'http://127.0.0.1:3425/v1/systemone')
+        self.assertEqual(seen['questions'], ['need_moa_advice'])
+        self.assertIn('role=advise', out)
+
+    def test_low_prob_injects_nothing(self):
+        gate = self._load_gate()
+        def fake_transport(url, headers, payload, timeout):
+            return {'answers': {'need_moa_advice': 0.4, 'need_delegation': 0.3, 'need_review': 0.2}}
+        out = gate.advise_turn(
+            'Please check this moderately sized message with low complexity.',
+            flags={'moa': True, 'delegate': True},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=fake_transport,
+        )
+        self.assertEqual(out, '')
+
+    def test_error_fails_open(self):
+        gate = self._load_gate()
+        def boom(url, headers, payload, timeout):
+            raise TimeoutError('slow')
+        out = gate.advise_turn(
+            'Please diagnose this complex production issue right away.',
+            flags={'moa': True, 'delegate': True},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=boom,
+        )
+        self.assertEqual(out, '')
 
 
 if __name__ == '__main__':

@@ -302,7 +302,7 @@ class Toolbox:
             except Exception:
                 pass
             try:
-                collab = self.team.hint(session_id, conversation_history)
+                collab = self.team.hint(session_id, conversation_history, user_text=resolve_message(user_message, conversation_history))
             except Exception:
                 collab = ''
         cfg = self.config()

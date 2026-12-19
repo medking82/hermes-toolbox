@@ -20,6 +20,8 @@ const L = {
     '用于没有单独设置过开关的对话，包括群聊和看板任务。群聊和看板要重启 Hermes 后才有这个工具。',
     '用於沒有單獨設定過開關的對話，包括群聊和看板任務。群聊和看板要重新啟動 Hermes 後才有這個工具。'],
   delegateHelp: ['Independent subtasks go to cheaper models; review stays on the main model.', '独立子任务交给更便宜的模型，复核仍用主模型。', '獨立子任務交給更便宜的模型，複核仍用主模型。'],
+  jev: ['Jev gate', 'Jev 辅助门控', 'Jev 輔助門控'],
+  jevHelp: ['Optional fast System One check via Magpie suggesting when to call advisor or delegation.', '可选：经本机 Magpie 的 Jev 快速判断是否建议调用顾问或委派。', '可選：經本機 Magpie 的 Jev 快速判斷是否建議呼叫顧問或委派。'],
   r_advise: ['Advise', '顾问', '顧問'], r_research: ['Research', '检索', '檢索'], r_implement: ['Implement', '执行', '執行'],
   r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'], r_summary: ['Compression', '压缩', '壓縮'],
   main: ['main model', '主模型', '主模型'], noModel: ['not in this subscription', '此订阅没有', '此訂閱沒有'],
@@ -179,6 +181,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       ok && h('div', { style: stack(4) }, toggle('delegate', t('delegate'), t('delegateHelp')),
         h('div', { role: 'list' }, ['research', 'implement', 'analyze'].map(r => line(r, data.delegate, who(r))),
           line('review', data.delegate, who('review'), roles.review?.model === route.model ? t('main') : ''))),
+      ok && toggle('jev', t('jev'), t('jevHelp')),
       ok && s.state && h('div', { role: 'list', title: s.reason || undefined }, line('summary', true, s.model || '', summaryNote)),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
         (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + `${(last.ms / 1000).toFixed(1)} ${t('sec')}`),

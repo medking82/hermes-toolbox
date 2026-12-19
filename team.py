@@ -45,25 +45,32 @@ def parse(kind, model):
     return match.groupdict() if match else None
 
 
+def allowed_families(kind):
+    return {f for tier in TIERS[kind] for f in tier} if kind in TIERS else set()
+
+
 def classify(provider, model):
     """(kind, family) of the main route, or None. kind is CODEX, CLAUDE or AGY; Magpie entries map onto them."""
     if provider in ENDPOINTS:
         fields = parse(provider, model)
-        return (provider, fields['family']) if fields else None
+        return (provider, fields['family']) if fields and fields['family'] in allowed_families(provider) else None
     if provider in MAGPIE_NAMES and isinstance(model, str):
         if model in GROUPS:
             return GROUPS[model], None
         for kind, prefix in PREFIXES.items():
             if model.startswith(prefix) and (fields := parse(kind, model[len(prefix):])):
-                return kind, fields['family']
+                if fields['family'] in allowed_families(kind):
+                    return kind, fields['family']
     return None
 
 
 def advisors(kind, family):
-    """Ask the tier directly above. Astra asks Astra; other top-tier families ask a peer, then the next tier."""
+    """Ask the tier directly above. Astra asks Astra and Carbon asks Carbon; other top tiers ask a peer, then next tier."""
     tiers = TIERS[kind]
     if kind == CODEX and family in ('astra', None):
         return ('astra',)
+    if kind == AGY and family in ('carbon', None):
+        return ('carbon',)
     if family is None:
         return tiers[0]
     level = next((i for i, tier in enumerate(tiers) if family in tier), None)
@@ -465,6 +472,9 @@ def summary_model(provider, main, models):
         return None
 
 
+SWITCH_KEYS = ('moa', 'delegate', 'jev')
+
+
 class Team:
     def __init__(self, ctx):
         self.ctx = ctx
@@ -489,18 +499,18 @@ class Team:
         except Exception:
             values = {}
         values = values if isinstance(values, dict) else {}
-        return {k: values.get(k) is True for k in ('moa', 'delegate')}
+        return {k: values.get(k) is True for k in SWITCH_KEYS}
 
     def flags(self, key):
         if not key:
-            return {'moa': False, 'delegate': False}
+            return {k: False for k in SWITCH_KEYS}
         try:
             values = self.ctx.state.get(self.state_id(key), {})
         except Exception:
             values = {}
         values = values if isinstance(values, dict) else {}
         base = self.defaults()
-        return {k: values[k] if type(values.get(k)) is bool else base[k] for k in ('moa', 'delegate')}
+        return {k: values[k] if type(values.get(k)) is bool else base[k] for k in SWITCH_KEYS}
 
     def route_preview(self, route, resolved=None):
         if not route:
@@ -530,12 +540,18 @@ class Team:
             return {'available': False}
         name, value, scope = params.get('name'), params.get('value'), params.get('scope', 'chat')
         if name is not None:
-            if name not in ('moa', 'delegate') or type(value) is not bool or scope not in ('chat', 'profile'):
+            if name not in SWITCH_KEYS or type(value) is not bool or scope not in ('chat', 'profile'):
                 return {'available': True, 'error': 'invalid', **self.flags(key), 'defaults': self.defaults()}
             with self.lock:
-                flags = self.defaults() if scope == 'profile' else self.flags(key)
-                flags[name] = value
-                self.ctx.state.set(DEFAULT_KEY if scope == 'profile' else self.state_id(key), flags)
+                store_key = DEFAULT_KEY if scope == 'profile' else self.state_id(key)
+                try:
+                    existing = self.ctx.state.get(store_key, {})
+                except Exception:
+                    existing = {}
+                updated = {k: v for k, v in (existing.items() if isinstance(existing, dict) else ())
+                           if k in SWITCH_KEYS and type(v) is bool}
+                updated[name] = value
+                self.ctx.state.set(store_key, updated)
         with self.lock:
             recent = list(self.activity.get(key, ()))
             summary = dict(self.summaries.get(sid) or {})
@@ -646,14 +662,14 @@ class Team:
         with self.lock:
             self.remember(self.summaries, sid, {'model': model, 'state': state, 'fast': fast, 'reason': reason})
 
-    def hint(self, session_id='', history=None):
+    def hint(self, session_id='', history=None, user_text=''):
         """The note for this turn: empty when the transcript already carries the current one."""
         agent = live_parent(session_id)
         if agent is None or 'subscription_team' not in (getattr(agent, 'valid_tool_names', None) or ()):
             return ''
         flags = self.flags(conversation_key(agent, session_id))
         seen = last_hint(history)
-        if not any(flags.values()) or not classify(agent.provider, agent.model):
+        if not any((flags['moa'], flags['delegate'])) or not classify(agent.provider, agent.model):
             return HINT_OFF if seen not in (None, HINT_OFF) else ''
         parts = [HINT_BASE]
         if flags['moa']:
@@ -661,7 +677,27 @@ class Team:
         if flags['delegate'] and 'delegate_task' in agent.valid_tool_names:
             parts.append(HINT_DELEGATE)
         wanted = ' '.join(parts)
-        return '' if seen == wanted else wanted
+        note = '' if seen == wanted else wanted
+        if flags.get('jev') and user_text:
+            jev_note = self._jev_advice(user_text, flags)
+            if jev_note:
+                return f'{note}\n{jev_note}' if note else jev_note
+        return note
+
+    @staticmethod
+    def _jev_advice(user_text, flags):
+        try:
+            from . import jev_gate
+            from hermes_cli.config import load_config_readonly
+
+            base, _ = magpie_config()
+            cfg = (load_config_readonly().get('providers') or {}).get(MAGPIE) or {}
+            key = str(cfg.get('api_key') or '')
+            if not base or not key:
+                return ''
+            return jev_gate.advise_turn(user_text, flags=flags, base_url=base, api_key=key)
+        except Exception:
+            return ''
 
     def record(self, key, row):
         with self.lock:
@@ -704,7 +740,7 @@ def register(ctx):
     ctx.register_rpc('team', team.control)
     # Default on for this profile: its group-chat turns and kanban workers have no Desktop surface, so the tool
     # gets its own toolset on every platform. Decided once at load; the tool list never changes mid-session.
-    team.everywhere = any(team.defaults().values())
+    team.everywhere = any((team.defaults()['moa'], team.defaults()['delegate']))
     ctx.register_tool(name='subscription_team', toolset='subscription_team' if team.everywhere else 'desktop_ui',
                       schema=SCHEMA, handler=team.invoke, description=SCHEMA['description'],
                       default_platforms=() if team.everywhere else ('desktop',))
