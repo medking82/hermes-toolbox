@@ -486,6 +486,85 @@ class JevGateTests(unittest.TestCase):
         self.assertIn('[Jev gate]', out1)
         self.assertNotIn('[Jev gate]', out2)
 
+    def test_redact_before_truncate_no_boundary_leak(self):
+        import types
+        gate = self._load_gate()
+        secret = 'sk-ABCDEFGHIJKLMNOPQRST123456'
+        prefix = 'a' * (gate.MAX_CHARS - 8)
+        raw = prefix + ' ' + secret + ' tail text here'
+        fake_redact = types.ModuleType('agent.redact')
+        fake_redact.redact_for_egress = lambda s, urls=True: s.replace(secret, '[REDACTED]')
+        with patch.dict('sys.modules', {'agent.redact': fake_redact}):
+            out = gate.sanitize_text(raw)
+        self.assertNotIn('sk-ABCD', out)
+        self.assertLessEqual(len(out), gate.MAX_CHARS)
+
+    def test_mixed_valid_and_invalid_answers_reject_batch(self):
+        gate = self._load_gate()
+        gate._reset_breaker()
+        def mixed(url, headers, payload, timeout):
+            return {'answers': {
+                'need_moa_advice': {'type': 'noul', 'noul': 0.95},
+                'need_delegation': {'type': 'noul', 'noul': 'bad'},
+                'need_review': {'type': 'noul', 'noul': 0.2},
+            }}
+        self.assertIsNone(gate.advise_turn_result(
+            'Design a multi-tenant RAG migration with contradictory benchmark results.',
+            flags={'moa': True, 'delegate': True},
+            base_url='http://127.0.0.1:3425/v1',
+            api_key='local-key',
+            transport=mixed,
+        ))
+
+    def test_duplicate_json_keys_and_bad_gateway_urls(self):
+        import json
+        gate = self._load_gate()
+        with self.assertRaises(ValueError):
+            json.loads('{"a": 1, "a": 2}', object_pairs_hook=gate._unique_object)
+        self.assertEqual(gate.resolve_gateway(base_url='http://[::1/v1'), ('', ''))
+        self.assertEqual(gate.resolve_gateway(base_url='http://127.0.0.1:3425/v1?x=1'), ('', ''))
+        self.assertEqual(gate.resolve_gateway(base_url='http://127.0.0.1:3425/v1#frag'), ('', ''))
+
+    def test_circuit_breaker_opens_and_resets(self):
+        gate = self._load_gate()
+        gate._reset_breaker()
+        calls = []
+        def boom(url, headers, payload, timeout):
+            calls.append(1)
+            raise TimeoutError('down')
+        for _ in range(4):
+            self.assertIsNone(gate.advise_turn_result(
+                'Please diagnose this complex production issue right away.',
+                flags={'moa': True, 'delegate': False},
+                base_url='http://127.0.0.1:3425/v1',
+                api_key='local-key',
+                transport=boom,
+            ))
+        self.assertEqual(len(calls), gate.BREAKER_THRESHOLD)
+        gate._reset_breaker()
+
+    def test_team_hint_retries_after_none_and_reruns_on_flag_change(self):
+        calls = []
+        responses = [None, '', '[Jev gate] Consider subscription_team (role=advise) if helpful.']
+        fake_agent = SimpleNamespace(
+            provider='magpie', model='codex/gpt-6.2-sol', session_id='s2',
+            valid_tool_names={'subscription_team'},
+        )
+        t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}})))
+        def fake_jev(text, eff):
+            calls.append(eff)
+            return responses.pop(0)
+        t._jev_advice = fake_jev
+        msg = 'Analyze this complex architecture tradeoff between two storage engines.'
+        with patch.object(team, 'live_parent', return_value=fake_agent):
+            t.hint('s2', [], user_text=msg)  # None -> NOT cached
+            t.hint('s2', [], user_text=msg)  # '' -> cached for delegate=False
+            t.hint('s2', [], user_text=msg)  # dedup hit -> skipped
+            fake_agent.valid_tool_names = {'subscription_team', 'delegate_task'}
+            out = t.hint('s2', [], user_text=msg)  # delegate changed -> re-run
+        self.assertEqual(len(calls), 3)
+        self.assertIn('[Jev gate]', out)
+
 
 if __name__ == '__main__':
     unittest.main()

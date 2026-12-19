@@ -670,27 +670,32 @@ class Team:
             return ''
         flags = self.flags(conversation_key(agent, session_id))
         seen = last_hint(history)
-        if not any((flags['moa'], flags['delegate'])) or not classify(agent.provider, agent.model):
+        if not any((flags.get('moa', False), flags.get('delegate', False))) or not classify(agent.provider, agent.model):
             return HINT_OFF if seen not in (None, HINT_OFF) else ''
         parts = [HINT_BASE]
-        if flags['moa']:
+        if flags.get('moa', False):
             parts.append(HINT_MOA)
-        if flags['delegate'] and 'delegate_task' in agent.valid_tool_names:
+        if flags.get('delegate', False) and 'delegate_task' in agent.valid_tool_names:
             parts.append(HINT_DELEGATE)
         wanted = ' '.join(parts)
         note = '' if seen == wanted else wanted
         eff = {
-            'moa': bool(flags['moa']),
-            'delegate': bool(flags['delegate'] and 'delegate_task' in agent.valid_tool_names),
+            'moa': bool(flags.get('moa', False)),
+            'delegate': bool(flags.get('delegate', False) and 'delegate_task' in agent.valid_tool_names),
         }
         if flags.get('jev') and user_text and any(eff.values()):
             text_hash = hashlib.sha256(str(user_text).encode('utf-8')).hexdigest()
-            with self.lock:
-                dup = self._jev_seen.get(session_id) == text_hash
-                if not dup:
-                    self.remember(self._jev_seen, session_id, text_hash)
+            dedup_key = f"{text_hash}:{int(eff['moa'])}:{int(eff['delegate'])}"
+            if session_id:
+                with self.lock:
+                    dup = self._jev_seen.get(session_id) == dedup_key
+            else:
+                dup = False
             if not dup:
                 jev_note = self._jev_advice(user_text, eff)
+                if jev_note is not None and session_id:
+                    with self.lock:
+                        self.remember(self._jev_seen, session_id, dedup_key)
                 if jev_note:
                     return f'{note}\n{jev_note}' if note else jev_note
         return note
@@ -708,10 +713,10 @@ class Team:
                 cfg_magpie = {}
             base, key = jev_gate.resolve_gateway(cfg_magpie=cfg_magpie)
             if not base or not key:
-                return ''
-            return jev_gate.advise_turn(user_text, flags=flags, base_url=base, api_key=key)
+                return None
+            return jev_gate.advise_turn_result(user_text, flags=flags, base_url=base, api_key=key)
         except Exception:
-            return ''
+            return None
 
     def record(self, key, row):
         with self.lock:

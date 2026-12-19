@@ -10,17 +10,26 @@ import json
 import math
 import os
 import re
+import threading
+import time
 from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = 'http://127.0.0.1:3425/v1'
 DEFAULT_MODEL = 'typesafe/jev-latest'
 DEFAULT_THRESHOLD = 0.85
-DEFAULT_TIMEOUT = 1.0
+DEFAULT_TIMEOUT = 0.8
 MAX_RESPONSE_BYTES = 65536
 MIN_CHARS = 24
 MAX_CHARS = 2000
+HEAD_CHARS = 800
+BREAKER_THRESHOLD = 3
+BREAKER_COOLDOWN = 60.0
 _LOOPBACK_HOSTS = frozenset(('127.0.0.1', 'localhost', '::1'))
+
+_BREAKER_LOCK = threading.Lock()
+_fail_streak = 0
+_open_until = 0.0
 
 _SECRET_RE = re.compile(
     r'(?:sk-[A-Za-z0-9_-]{12,}|gh[opsu]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}'
@@ -64,8 +73,16 @@ def resolve_gateway(
         or os.environ.get('MAGPIE_BASE_URL', '').strip()
         or DEFAULT_BASE_URL
     ).rstrip('/')
-    parsed = urlparse(raw_base)
-    if parsed.scheme not in ('http', 'https') or (parsed.hostname or '').lower() not in _LOOPBACK_HOSTS:
+    try:
+        parsed = urlparse(raw_base)
+    except ValueError:
+        return ('', '')
+    if (
+        parsed.scheme not in ('http', 'https')
+        or (parsed.hostname or '').lower() not in _LOOPBACK_HOSTS
+        or parsed.query
+        or parsed.fragment
+    ):
         return ('', '')
     key = (
         str(api_key or '').strip()
@@ -76,23 +93,64 @@ def resolve_gateway(
     return (raw_base, key)
 
 
+def _reset_breaker() -> None:
+    """Reset the circuit breaker state (for tests)."""
+    global _fail_streak, _open_until
+    with _BREAKER_LOCK:
+        _fail_streak = 0
+        _open_until = 0.0
+
+
+def _breaker_open() -> bool:
+    with _BREAKER_LOCK:
+        return time.monotonic() < _open_until
+
+
+def _record_success() -> None:
+    global _fail_streak, _open_until
+    with _BREAKER_LOCK:
+        _fail_streak = 0
+        _open_until = 0.0
+
+
+def _record_failure() -> None:
+    global _fail_streak, _open_until
+    with _BREAKER_LOCK:
+        _fail_streak += 1
+        if _fail_streak >= BREAKER_THRESHOLD:
+            _open_until = time.monotonic() + BREAKER_COOLDOWN
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON key')
+        result[key] = value
+    return result
+
+
 def sanitize_text(text: str) -> str:
-    """Redact secrets before egress. Fail-closed if the redactor is missing or errors."""
-    trimmed = ' '.join(str(text or '').split())[:MAX_CHARS]
+    """Redact secrets BEFORE truncating. Fail-closed if the redactor is missing or errors."""
+    normalized = ' '.join(str(text or '').split())
     try:
         from agent.redact import redact_for_egress  # type: ignore
     except Exception:
         return ''
     try:
-        trimmed = redact_for_egress(trimmed, urls=True)
+        redacted = redact_for_egress(normalized, urls=True)
     except TypeError:
         try:
-            trimmed = redact_for_egress(trimmed)
+            redacted = redact_for_egress(normalized)
         except Exception:
             return ''
     except Exception:
         return ''
-    return _SECRET_RE.sub('[REDACTED]', trimmed)
+    redacted = _SECRET_RE.sub('[REDACTED]', redacted)
+    if len(redacted) > MAX_CHARS:
+        tail_chars = MAX_CHARS - HEAD_CHARS - 5
+        return redacted[:HEAD_CHARS] + '\n...\n' + redacted[-tail_chars:]
+    return redacted
 
 
 def _valid_probability(value: Any) -> float | None:
@@ -119,19 +177,22 @@ def _extract_probability(answer: Any) -> float | None:
 def _default_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     import httpx
 
+    deadline = time.monotonic() + timeout
     budget = httpx.Timeout(timeout, connect=min(timeout, 0.4))
     with httpx.Client(timeout=budget, trust_env=False, follow_redirects=False) as http:
         with http.stream('POST', url, headers=headers, json=payload) as resp:
             resp.raise_for_status()
             buf = bytearray()
             for chunk in resp.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise TimeoutError('deadline exceeded')
                 buf.extend(chunk)
                 if len(buf) > MAX_RESPONSE_BYTES:
                     raise ValueError('Response too large')
-    return json.loads(buf.decode('utf-8'))
+    return json.loads(buf.decode('utf-8'), object_pairs_hook=_unique_object)
 
 
-def advise_turn(
+def advise_turn_result(
     user_text: str,
     *,
     flags: Mapping[str, bool],
@@ -141,11 +202,13 @@ def advise_turn(
     timeout: float = DEFAULT_TIMEOUT,
     threshold: float = DEFAULT_THRESHOLD,
     transport: Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]] | None = None,
-) -> str:
-    """Return a concise 1-line advisory note for high-confidence Jev hits, or ''."""
+) -> str | None:
+    """Return advisory note str ('' if no trigger) on valid response, or None on error/skip."""
+    if _breaker_open():
+        return None
     base, key = resolve_gateway(base_url=base_url, api_key=api_key)
     if not base or not key:
-        return ''
+        return None
     want_moa = bool(flags.get('moa'))
     want_del = bool(flags.get('delegate'))
     if not want_moa and not want_del:
@@ -155,7 +218,7 @@ def advise_turn(
         return ''
     state_text = sanitize_text(raw)
     if len(state_text) < MIN_CHARS:
-        return ''
+        return None
 
     questions: dict[str, dict[str, str]] = {}
     if want_moa:
@@ -173,27 +236,57 @@ def advise_turn(
     try:
         body = sender(url, headers, payload, timeout)
     except Exception:
-        return ''
+        _record_failure()
+        return None
+    _record_success()
 
     if not isinstance(body, Mapping):
-        return ''
+        return None
     answers = body.get('answers')
     if not isinstance(answers, Mapping) or set(answers.keys()) != set(questions.keys()):
-        return ''
+        return None
+
+    probs: dict[str, float] = {}
+    for qname in questions:
+        prob = _extract_probability(answers.get(qname))
+        if prob is None:
+            return None
+        probs[qname] = prob
 
     suggestions: list[str] = []
-    if want_moa:
-        prob = _extract_probability(answers.get('need_moa_advice'))
-        if prob is not None and prob >= threshold:
-            suggestions.append('role=advise')
+    if want_moa and probs['need_moa_advice'] >= threshold:
+        suggestions.append('role=advise')
     if want_del:
-        p_del = _extract_probability(answers.get('need_delegation'))
-        if p_del is not None and p_del >= threshold:
+        if probs['need_delegation'] >= threshold:
             suggestions.append('research/implement')
-        p_rev = _extract_probability(answers.get('need_review'))
-        if p_rev is not None and p_rev >= threshold:
+        if probs['need_review'] >= threshold:
             suggestions.append('review')
 
     if not suggestions:
         return ''
     return f'[Jev gate] Consider subscription_team ({", ".join(suggestions)}) if helpful.'
+
+
+def advise_turn(
+    user_text: str,
+    *,
+    flags: Mapping[str, bool],
+    base_url: str = '',
+    api_key: str = '',
+    model: str = DEFAULT_MODEL,
+    timeout: float = DEFAULT_TIMEOUT,
+    threshold: float = DEFAULT_THRESHOLD,
+    transport: Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]] | None = None,
+) -> str:
+    """Return a concise 1-line advisory note for high-confidence Jev hits, or ''."""
+    result = advise_turn_result(
+        user_text,
+        flags=flags,
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        timeout=timeout,
+        threshold=threshold,
+        transport=transport,
+    )
+    return result or ''
