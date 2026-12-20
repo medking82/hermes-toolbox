@@ -23,7 +23,7 @@ const team = { moa: false, delegate: false }
 let draft = '', inserted = null, insertMode = null, delegationSet = null, navigated = null, failTeam = false, resolved = true, routeKnown = true, ours = false
 const role = (families, model) => ({ families, model: resolved ? model : null })
 const teamReply = () => ({ available: true, ...team, activity: [{ role: 'advise', ok: true, model: 'claude-mythos-5-2', ms: 3140 }],
-  backend: { session: ours ? 'subscription_team' : 'default', ours },
+  backend: { session: ours ? 'subscription_team' : 'default', ours }, jevVia: 'magpie',
   route: !routeKnown ? null : { eligible: true, provider: 'magpie', model: 'claude-opus-5-5', resolved, reason: resolved ? null : 'Reading the model list', roles: {
     advise: role(['mythos', 'fable'], 'claude-mythos-5-2'), research: role(['haiku'], 'claude-haiku-5-5'), implement: role(['sonnet'], 'claude-sonnet-5-5'),
     analyze: role(['sonnet'], 'claude-sonnet-5-5'), review: role(['main'], 'claude-opus-5-5') } } })
@@ -84,7 +84,7 @@ const text = where => document.getElementById(where).textContent
 const sw = (where, label) => document.querySelector(`#${where} [role=switch][aria-label="${label}"]`)
 const turn = async (ms = 40) => { await act(async () => { state.busy.set(true); state.busy.set(false) }); await tick(ms) }
 
-assert.equal(plugin.version, '5.6.0')
+assert.equal(plugin.version, '5.6.1')
 assert.deepEqual(regs.map(r => r.id).sort(), ['next', 'reading', 'team'])
 await tick()
 
@@ -152,8 +152,13 @@ const page = await mount('page', pages[0].render)
 await tick(40)
 for (const s of ['本对话的团队', '两个开关都关着时不往对话加任何内容', '下一句建议 [on]', '任务指引', '不加任何指引',
   'Hermes 自带的功能', 'default：由 openrouter:claude-opus-4.8 作答，2 个参考模型', '普通子代理用的模型', '运行中 1 个，最多同时 3 个',
-  'context.engine 还写着 hermes-toolbox', '预压缩开', 'Hermes 默认（在 设置 → 模型 → 辅助模型 里指定）', '外观', 'Hermes Toolbox 5.6.0'])
+  'context.engine 还写着 hermes-toolbox', '预压缩开', 'Hermes 默认（在 设置 → 模型 → 辅助模型 里指定）', '外观', 'Hermes Toolbox 5.6.1'])
   assert.ok(text('page').includes(s), 'settings page shows ' + s + '\n' + text('page'))
+// Jev key: the route line and a link to the host's masked secret form
+assert.ok(text('page').includes('Jev：经本机 Magpie（jev-preview）'), text('page'))
+await click([...document.querySelectorAll('#page button')].find(b => b.textContent === '填写 Jev API key…'))
+assert.equal(navigated, '/settings?tab=plugins&agent=hermes-toolbox')
+assert.ok(!text('bar').includes('填写 Jev API key'), 'popover stays compact')
 for (const s of ['diff', '团队按对话选'])
   assert.ok(!text('page').includes(s), 'settings page leaves out ' + s)
 const seg = label => [...document.querySelectorAll('#page [role=group] button')].find(b => b.textContent === label)

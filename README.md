@@ -24,7 +24,7 @@
 
 ## 其他
 
-- **Jev 辅助门控**（可选）：经本机 Magpie 的 `/v1/systemone` 判断要不要建议顾问或委派。网关密钥在插件设置里声明为 `MAGPIE_API_KEY`（secret），用 `agent.secret_scope.get_secret` 读取；不填用网关默认调用方密钥。
+- **Jev 辅助门控**（可选）：用 Jev（`jev-preview`）判断要不要建议顾问或委派。在 设置 → 插件 → Hermes Toolbox → Agent settings 填 **Jev API key**（`TYPESAFE_API_KEY`，遮蔽保存到 `.env`）就直连 `https://api.typesafe.ai/v1/systemone`；不填则经本机 Magpie 的 `/v1/systemone`，网关密钥 `MAGPIE_API_KEY` 可选。两个密钥都只用 `agent.secret_scope.get_secret` 读取。面板的 Jev 开关下显示当前走哪条路，并有按钮直达输入框。
 - **下一句建议**：回复结束后在输入框下方给一句后续建议，点击填入，不自动发送。Hermes 自带的下一句建议（`display.prompt_suggestions`）开着时，Toolbox 不再重复给。默认本地规则；可开 AI 生成（辅助模型 `Toolbox · Next prompt`）。
 - **任务指引**（可选，默认关闭）：调试、改代码、高风险、大任务时附一句做法提示；连续失败、改文件后给一次性提醒。只给做法，不限制工具、权限或回答长度。
 - **官方功能面板**：官方 MoA 预设与“本条用 MoA”（插入 `/moa `）、`delegation.backend` 切换（新会话生效，不打断当前提示缓存）、压缩引擎 / 预压缩 / 压缩模型 / 提示缓存 TTL。压缩模型由 Hermes 的 `auxiliary.compression` 决定，Toolbox 不再改它。

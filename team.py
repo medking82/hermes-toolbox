@@ -488,7 +488,16 @@ class Team:
         backend = route[2] if route else str((_config().get('delegation') or {}).get('backend') or 'default')
         return {'available': True, **self.flags(sid), 'defaults': self.defaults(), 'everywhere': self.everywhere,
                 'route': self.route_preview(route), 'activity': recent,
-                'backend': {'session': backend, 'ours': backend == BACKEND}}
+                'backend': {'session': backend, 'ours': backend == BACKEND}, 'jevVia': self._jev_via()}
+
+    @staticmethod
+    def _jev_via():
+        """Which route the Jev gate would take; only whether a key is set, never the value."""
+        try:
+            from agent.secret_scope import get_secret
+            return 'typesafe' if (get_secret('TYPESAFE_API_KEY') or '').strip() else 'magpie'
+        except Exception:
+            return 'magpie'
 
     # turn hook --------------------------------------------------------------
     def turn_started(self, session_id=''):
@@ -540,11 +549,9 @@ class Team:
             from . import jev_gate
             from agent.secret_scope import get_secret
             magpie = (_config().get('providers') or {}).get(MAGPIE) or {}
-            base, key = jev_gate.resolve_gateway(base_url=str(magpie.get('base_url') or ''),
-                                                 api_key=get_secret('MAGPIE_API_KEY') or '')
-            if not base or not key:
-                return None
-            return jev_gate.advise_turn_result(user_text, flags=flags, base_url=base, api_key=key)
+            return jev_gate.advise_turn_result(user_text, flags=flags, base_url=str(magpie.get('base_url') or ''),
+                                               api_key=get_secret('MAGPIE_API_KEY') or '',
+                                               typesafe_key=get_secret('TYPESAFE_API_KEY') or '')
         except Exception:
             return None
 

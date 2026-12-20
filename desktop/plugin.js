@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.6.0'
+const version = '5.6.1'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],
@@ -29,7 +29,10 @@ const L = {
   routed: ['route chosen', '已选路线', '已選路線'],
   backendSet: ['Subscription team is set. New chats get team roles; this chat keeps its current tools.', '已切到 Subscription team。新对话才有团队角色，本对话的工具不变。', '已切到 Subscription team。新對話才有團隊角色，本對話的工具不變。'],
   jev: ['Jev gate', 'Jev 辅助门控', 'Jev 輔助門控'],
-  jevHelp: ['Optional fast System One check via Magpie suggesting when to call advisor or delegation.', '可选：经本机 Magpie 的 Jev 快速判断是否建议调用顾问或委派。', '可選：經本機 Magpie 的 Jev 快速判斷是否建議呼叫顧問或委派。'],
+  jevHelp: ['Optional fast Jev check suggesting when to call the advisor or delegation. With a Jev API key it calls TypeSafe directly; without one it goes through the local Magpie gateway.', '可选：用 Jev 快速判断是否建议调用顾问或委派。填了 Jev API key 就直连 TypeSafe，没填就经本机 Magpie。', '可選：用 Jev 快速判斷是否建議呼叫顧問或委派。填了 Jev API key 就直連 TypeSafe，沒填就經本機 Magpie。'],
+  jevTypesafe: ['Jev: TypeSafe direct (jev-preview)', 'Jev：直连 TypeSafe（jev-preview）', 'Jev：直連 TypeSafe（jev-preview）'],
+  jevMagpie: ['Jev: local Magpie (jev-preview)', 'Jev：经本机 Magpie（jev-preview）', 'Jev：經本機 Magpie（jev-preview）'],
+  jevKey: ['Jev API key…', '填写 Jev API key…', '填寫 Jev API key…'],
   r_advise: ['Advise', '顾问', '顧問'], r_research: ['Research', '检索', '檢索'], r_implement: ['Implement', '执行', '執行'],
   r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'],
   main: ['main model', '主模型', '主模型'], noModel: ['not in this subscription', '此订阅没有', '此訂閱沒有'],
@@ -200,6 +203,9 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
             h('p', { role: 'status', style: { ...quiet, margin: 0, maxWidth: '65ch' } }, fill(t('needBackend'), { name: backend.session })),
             h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: switchBackend, style: { justifySelf: 'start' } }, t('useBackend'))))),
       ok && toggle('jev', t('jev'), t('jevHelp')),
+      ok && explain && data.jevVia && h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+        h('span', { role: 'status', style: quiet }, t(data.jevVia === 'typesafe' ? 'jevTypesafe' : 'jevMagpie')),
+        h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => host.navigate(`/settings?tab=plugins&agent=${id}`) }, t('jevKey'))),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
         (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + when(last)),
       explain && data.defaults && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('byDefaultHelp')),
@@ -343,6 +349,8 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   ctx.register({ id: 'reading', area: COMPOSER_AREAS.underside, render: Reading })
   ctx.register({ id: 'next', area: COMPOSER_AREAS.underside, render: Suggestion })
   const off = [host.state.gateway.listen(() => { load(); loadTeam() }), host.state.focusedSessionId.listen(() => { update({ proposal: null }); loadTeam() }), host.state.busy.listen(turn)]
+  const saved = ctx.onEvent?.(`plugin.${id}.settings.changed`, () => loadTeam())
+  if (typeof saved === 'function') off.push(saved)
   ctx.onDispose(() => { disposed = true; clearTimeout(timer); off.forEach(f => f()); listeners.clear() })
   load(); loadTeam()
 }}

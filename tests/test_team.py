@@ -376,7 +376,7 @@ class JevGateTests(unittest.TestCase):
         gate = self._load_gate()
         out, seen = self.ask(gate, {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.91}}}, {'moa': True, 'delegate': False})
         self.assertEqual((seen['url'], seen['model'], seen['questions'], seen['auth']),
-                         ('http://127.0.0.1:3425/v1/systemone', 'typesafe/jev-latest', ['need_moa_advice'], 'Bearer local-key'))
+                         ('http://127.0.0.1:3425/v1/systemone', 'typesafe/jev-preview', ['need_moa_advice'], 'Bearer local-key'))
         self.assertIn('subscription_team advisor', out)
 
     def test_threshold_and_strict_shapes(self):
@@ -403,14 +403,28 @@ class JevGateTests(unittest.TestCase):
 
     def test_team_passes_the_scoped_secret(self):
         seen = {}
-
-        def secret(name, default=None):
-            seen['name'] = name
-            return 'scoped-k'
-        with patch('agent.secret_scope.get_secret', secret), patch.object(team, '_config', lambda: MAGPIE_CFG), \
+        secrets = {'MAGPIE_API_KEY': 'scoped-k', 'TYPESAFE_API_KEY': 'ts-k'}
+        with patch('agent.secret_scope.get_secret', lambda name, default=None: secrets.get(name)), \
+             patch.object(team, '_config', lambda: MAGPIE_CFG), \
              patch.object(importlib.import_module('hermes_toolbox_t.jev_gate'), 'advise_turn_result', lambda text, **kw: seen.update(kw) or ''):
             team.Team._jev_advice('x' * 40, {'moa': True, 'delegate': False})
-        self.assertEqual((seen['name'], seen['api_key'], seen['base_url']), ('MAGPIE_API_KEY', 'scoped-k', 'http://127.0.0.1:3425/v1'))
+            self.assertEqual(team.Team._jev_via(), 'typesafe')
+            secrets.pop('TYPESAFE_API_KEY')
+            self.assertEqual(team.Team._jev_via(), 'magpie')
+        self.assertEqual((seen['api_key'], seen['typesafe_key'], seen['base_url']), ('scoped-k', 'ts-k', 'http://127.0.0.1:3425/v1'))
+
+    def test_typesafe_key_selects_the_fixed_official_endpoint(self):
+        gate = self._load_gate()
+        seen = {}
+
+        def transport(url, headers, payload, timeout):
+            seen.update(url=url, model=payload['model'], auth=headers['Authorization'], timeout=timeout)
+            return {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.9}}}
+        out = gate.advise_turn_result('We have contradictory evidence across two logs on a complex race.', flags={'moa': True},
+                                      base_url='http://example.com/v1', typesafe_key=' ts-k ', transport=transport)
+        self.assertEqual(seen, {'url': 'https://api.typesafe.ai/v1/systemone', 'model': 'jev-preview', 'auth': 'Bearer ts-k', 'timeout': 1.5})
+        self.assertIn('advisor', out)
+        self.assertEqual(gate.resolve_route(base_url='http://example.com/v1'), ('', '', '', ''))
 
     def test_sanitize_fails_closed_without_redactor(self):
         gate = self._load_gate()

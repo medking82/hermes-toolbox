@@ -15,7 +15,11 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlparse
 
 DEFAULT_BASE_URL = 'http://127.0.0.1:3425/v1'
-DEFAULT_MODEL = 'typesafe/jev-latest'
+DEFAULT_MODEL = 'typesafe/jev-preview'
+# Direct route when the user entered a Jev (TypeSafe) key in the plugin's settings form.
+TYPESAFE_BASE_URL = 'https://api.typesafe.ai/v1'
+DIRECT_MODEL = 'jev-preview'
+DIRECT_TIMEOUT = 1.5
 DEFAULT_THRESHOLD = 0.85
 DEFAULT_TIMEOUT = 0.8
 MAX_RESPONSE_BYTES = 65536
@@ -75,6 +79,16 @@ def resolve_gateway(base_url: str = '', api_key: str = '') -> tuple[str, str]:
     ):
         return ('', '')
     return (raw_base, str(api_key or '').strip() or 'magpie')
+
+
+def resolve_route(base_url: str = '', api_key: str = '', typesafe_key: str = '') -> tuple[str, str, str, str]:
+    """(base, key, model, source). A Jev key Hermes resolved for ``TYPESAFE_API_KEY`` selects the fixed
+    official endpoint; otherwise the loopback Magpie gateway. Empty base = no usable route."""
+    direct = str(typesafe_key or '').strip()
+    if direct:
+        return (TYPESAFE_BASE_URL, direct, DIRECT_MODEL, 'typesafe')
+    base, key = resolve_gateway(base_url=base_url, api_key=api_key)
+    return (base, key, DEFAULT_MODEL, 'magpie') if base else ('', '', '', '')
 
 
 def _reset_breaker() -> None:
@@ -174,17 +188,21 @@ def advise_turn_result(
     flags: Mapping[str, bool],
     base_url: str = '',
     api_key: str = '',
-    model: str = DEFAULT_MODEL,
-    timeout: float = DEFAULT_TIMEOUT,
+    typesafe_key: str = '',
+    model: str = '',
+    timeout: float | None = None,
     threshold: float = DEFAULT_THRESHOLD,
     transport: Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]] | None = None,
 ) -> str | None:
     """Return advisory note str ('' if no trigger) on valid response, or None on error/skip."""
     if _breaker_open():
         return None
-    base, key = resolve_gateway(base_url=base_url, api_key=api_key)
+    base, key, route_model, source = resolve_route(base_url=base_url, api_key=api_key, typesafe_key=typesafe_key)
     if not base or not key:
         return None
+    model = model or route_model
+    if timeout is None:
+        timeout = DIRECT_TIMEOUT if source == 'typesafe' else DEFAULT_TIMEOUT
     want_moa = bool(flags.get('moa'))
     want_del = bool(flags.get('delegate'))
     if not want_moa and not want_del:
@@ -249,8 +267,9 @@ def advise_turn(
     flags: Mapping[str, bool],
     base_url: str = '',
     api_key: str = '',
-    model: str = DEFAULT_MODEL,
-    timeout: float = DEFAULT_TIMEOUT,
+    typesafe_key: str = '',
+    model: str = '',
+    timeout: float | None = None,
     threshold: float = DEFAULT_THRESHOLD,
     transport: Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]] | None = None,
 ) -> str:
@@ -260,6 +279,7 @@ def advise_turn(
         flags=flags,
         base_url=base_url,
         api_key=api_key,
+        typesafe_key=typesafe_key,
         model=model,
         timeout=timeout,
         threshold=threshold,
