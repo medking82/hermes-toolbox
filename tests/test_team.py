@@ -16,6 +16,8 @@ sys.modules['hermes_toolbox_t'] = pkg
 spec.loader.exec_module(pkg)
 team = sys.modules['hermes_toolbox_t.team']
 
+import agent.account_usage  # noqa: E402,F401  (patched by name below; must be importable first)
+import hermes_cli.plugin_provider_requests  # noqa: E402,F401
 from agent.delegation_provider import DelegationRouteError  # noqa: E402
 
 CODEX_CAT = {'gpt-6.3-astra': True, 'gpt-6.2-sol': True, 'gpt-6.1-terra': True, 'gpt-6.0-terra': True,
