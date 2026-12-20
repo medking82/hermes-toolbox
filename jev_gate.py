@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -56,23 +55,14 @@ _QUESTIONS = {
 }
 
 
-def resolve_gateway(
-    base_url: str = '',
-    api_key: str = '',
-    cfg_magpie: Mapping[str, Any] | None = None,
-) -> tuple[str, str]:
-    """Resolve local loopback Magpie /v1 URL and gateway caller key.
+def resolve_gateway(base_url: str = '', api_key: str = '') -> tuple[str, str]:
+    """Loopback Magpie /v1 URL and gateway caller key.
 
-    Matches skill-advisor's gateway auth model (MAGPIE_API_KEY, default 'magpie'),
-    does not depend on providers.magpie.models, and never reads upstream Typesafe keys.
+    The caller passes the key Hermes resolved for the declared ``MAGPIE_API_KEY`` secret
+    (``agent.secret_scope.get_secret``); without one the gateway's public default caller key
+    'magpie' is used. This module never reads the environment, ``.env`` or config.yaml itself.
     """
-    cfg = cfg_magpie if isinstance(cfg_magpie, Mapping) else {}
-    raw_base = (
-        str(base_url or '').strip()
-        or str(cfg.get('base_url') or '').strip()
-        or os.environ.get('MAGPIE_BASE_URL', '').strip()
-        or DEFAULT_BASE_URL
-    ).rstrip('/')
+    raw_base = (str(base_url or '').strip() or DEFAULT_BASE_URL).rstrip('/')
     try:
         parsed = urlparse(raw_base)
     except ValueError:
@@ -84,13 +74,7 @@ def resolve_gateway(
         or parsed.fragment
     ):
         return ('', '')
-    key = (
-        str(api_key or '').strip()
-        or os.environ.get('MAGPIE_API_KEY', '').strip()
-        or str(cfg.get('api_key') or '').strip()
-        or 'magpie'
-    )
-    return (raw_base, key)
+    return (raw_base, str(api_key or '').strip() or 'magpie')
 
 
 def _reset_breaker() -> None:
@@ -134,16 +118,8 @@ def sanitize_text(text: str) -> str:
     """Redact secrets BEFORE truncating. Fail-closed if the redactor is missing or errors."""
     normalized = ' '.join(str(text or '').split())
     try:
-        from agent.redact import redact_for_egress  # type: ignore
-    except Exception:
-        return ''
-    try:
-        redacted = redact_for_egress(normalized, urls=True)
-    except TypeError:
-        try:
-            redacted = redact_for_egress(normalized)
-        except Exception:
-            return ''
+        from agent.redact import redact_sensitive_text
+        redacted = redact_sensitive_text(normalized, force=True)
     except Exception:
         return ''
     redacted = _SECRET_RE.sub('[REDACTED]', redacted)
@@ -255,16 +231,16 @@ def advise_turn_result(
 
     suggestions: list[str] = []
     if want_moa and probs['need_moa_advice'] >= threshold:
-        suggestions.append('role=advise')
+        suggestions.append('the subscription_team advisor')
     if want_del:
         if probs['need_delegation'] >= threshold:
-            suggestions.append('research/implement')
+            suggestions.append('delegate_task with team_role research or implement')
         if probs['need_review'] >= threshold:
-            suggestions.append('review')
+            suggestions.append('team_role review')
 
     if not suggestions:
         return ''
-    return f'[Jev gate] Consider subscription_team ({", ".join(suggestions)}) if helpful.'
+    return f'[Jev gate] Consider {"; ".join(suggestions)} if helpful.'
 
 
 def advise_turn(

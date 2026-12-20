@@ -20,11 +20,11 @@ const atom = v => { const ls = new Set(); return { get: () => v, set: n => { v =
 const state = { gateway: atom('open'), focusedSessionId: atom('s1'), busy: atom(false) }
 const backend = { preset: 'off', neo: true, ai: false, officialNeo: false }
 const team = { moa: false, delegate: false }
-let draft = '', inserted = null, insertMode = null, delegationSet = null, navigated = null, failTeam = false, resolved = true
+let draft = '', inserted = null, insertMode = null, delegationSet = null, navigated = null, failTeam = false, resolved = true, routeKnown = true, ours = false
 const role = (families, model) => ({ families, model: resolved ? model : null })
 const teamReply = () => ({ available: true, ...team, activity: [{ role: 'advise', ok: true, model: 'claude-mythos-5-2', ms: 3140 }],
-  summary: { model: 'claude-haiku-5-5', state: 'cheap', fast: false },
-  route: { eligible: true, provider: 'anthropic', model: 'claude-opus-5-5', resolved, roles: {
+  backend: { session: ours ? 'subscription_team' : 'default', ours },
+  route: !routeKnown ? null : { eligible: true, provider: 'magpie', model: 'claude-opus-5-5', resolved, reason: resolved ? null : 'Reading the model list', roles: {
     advise: role(['mythos', 'fable'], 'claude-mythos-5-2'), research: role(['haiku'], 'claude-haiku-5-5'), implement: role(['sonnet'], 'claude-sonnet-5-5'),
     analyze: role(['sonnet'], 'claude-sonnet-5-5'), review: role(['main'], 'claude-opus-5-5') } } })
 globalThis.__sdk = {
@@ -84,7 +84,7 @@ const text = where => document.getElementById(where).textContent
 const sw = (where, label) => document.querySelector(`#${where} [role=switch][aria-label="${label}"]`)
 const turn = async (ms = 40) => { await act(async () => { state.busy.set(true); state.busy.set(false) }); await tick(ms) }
 
-assert.equal(plugin.version, '5.5.1')
+assert.equal(plugin.version, '5.6.0')
 assert.deepEqual(regs.map(r => r.id).sort(), ['next', 'reading', 'team'])
 await tick()
 
@@ -96,9 +96,9 @@ assert.equal(trigger.textContent, '', 'icon-only trigger')
 assert.equal(document.querySelectorAll('#bar [data-dot]').length, 0, 'no dot while the team is off')
 await click(document.querySelector('#bar [data-popover-open]'))
 for (const s of ['本对话的团队', 'claude-opus-5-5', 'MoA 顾问', '顾问claude-mythos-5-2', '智能委派', '检索claude-haiku-5-5', '执行claude-sonnet-5-5',
-  '分析claude-sonnet-5-5', '复核claude-opus-5-5主模型', '压缩claude-haiku-5-5', '上次调用: 顾问 claude-mythos-5-2, 3.1 秒', '全部设置'])
+  '分析claude-sonnet-5-5', '复核claude-opus-5-5主模型', '上次调用: 顾问 claude-mythos-5-2, 3.1 秒', '全部设置'])
   assert.ok(text('bar').includes(s), 'popover shows ' + s + '\n' + text('bar'))
-for (const s of ['任务指引', '/moa', '外观', '普通子代理']) assert.ok(!text('bar').includes(s), 'popover leaves out ' + s)
+for (const s of ['任务指引', '/moa', '外观', '普通子代理', '压缩', 'default 后端']) assert.ok(!text('bar').includes(s), 'popover leaves out ' + s)
 
 // switch: answers at once, reaches the backend, lights the dot
 await click(sw('bar', 'MoA 顾问'))
@@ -117,11 +117,31 @@ await act(async () => { state.busy.set(true) })
 assert.ok(text('bar').includes('claude-mythos-5-2'), 'no flicker during refresh')
 await act(async () => { state.busy.set(false) })
 await tick()
-// before the catalog arrives, families are shown instead of exact models
+// before the catalog arrives, families are shown instead of exact models, with the reason
 resolved = false
 await turn()
 assert.ok(text('bar').includes('顾问mythos / fable'), text('bar'))
+assert.ok(text('bar').includes('模型目录：Reading the model list'), text('bar'))
 resolved = true
+// delegation on while this chat's backend has no team roles: say so and offer the switch
+team.delegate = true
+await turn()
+assert.ok(text('bar').includes('本对话的子代理用的是 default 后端'), text('bar'))
+await click([...document.querySelectorAll('#bar button')].find(b => b.textContent === '新对话改用 Subscription team'))
+assert.equal(delegationSet, 'subscription_team')
+assert.ok(text('bar').includes('已切到 Subscription team'), 'switch confirmed, button gone: ' + text('bar'))
+assert.ok(![...document.querySelectorAll('#bar button')].some(b => b.textContent === '新对话改用 Subscription team'))
+ours = true
+await turn()
+assert.ok(!text('bar').includes('default 后端'), 'note gone once the backend is ours')
+delegationSet = null; team.delegate = false
+// a chat with no turn yet: switches work, roster waits
+routeKnown = false
+await turn()
+assert.ok(text('bar').includes('在这个对话发一条消息后显示团队'), text('bar'))
+assert.equal(sw('bar', 'MoA 顾问').disabled, false)
+routeKnown = true
+await turn()
 // settings link
 await click([...document.querySelectorAll('#bar button')].find(b => b.textContent === '全部设置'))
 assert.equal(navigated, '/settings/plugins/hermes-toolbox/settings')
@@ -132,8 +152,10 @@ const page = await mount('page', pages[0].render)
 await tick(40)
 for (const s of ['本对话的团队', '两个开关都关着时不往对话加任何内容', '下一句建议 [on]', '任务指引', '不加任何指引',
   'Hermes 自带的功能', 'default：由 openrouter:claude-opus-4.8 作答，2 个参考模型', '普通子代理用的模型', '运行中 1 个，最多同时 3 个',
-  'context.engine 还写着 hermes-toolbox', '预压缩开', '未指定，由团队按对话选', '外观', 'Hermes Toolbox 5.5.1'])
+  'context.engine 还写着 hermes-toolbox', '预压缩开', 'Hermes 默认（在 设置 → 模型 → 辅助模型 里指定）', '外观', 'Hermes Toolbox 5.6.0'])
   assert.ok(text('page').includes(s), 'settings page shows ' + s + '\n' + text('page'))
+for (const s of ['diff', '团队按对话选'])
+  assert.ok(!text('page').includes(s), 'settings page leaves out ' + s)
 const seg = label => [...document.querySelectorAll('#page [role=group] button')].find(b => b.textContent === label)
 await click(seg('智能'))
 assert.equal(backend.preset, 'smart')

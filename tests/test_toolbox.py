@@ -48,6 +48,9 @@ class Ctx:
     def register_hook(self, name, fn):
         self.hooks[name] = fn
 
+    def register_delegation_provider(self, provider):
+        self.delegation = provider
+
     def in_delegated_child(self, **_):
         return self.child
 
@@ -75,8 +78,8 @@ class Toolbox4(unittest.TestCase):
     def test_registers_only_needed_surface(self):
         self.assertEqual(set(self.ctx.rpc), {'settings', 'status', 'predict', 'official', 'delegation', 'team'})
         self.assertEqual(set(self.ctx.tools), {'subscription_team'})
-        self.assertEqual(set(self.ctx.hooks), {'pre_llm_call', 'transform_tool_result', 'post_llm_call',
-                                               'on_session_open', 'pre_auxiliary_call', 'post_auxiliary_call'})
+        self.assertEqual(set(self.ctx.hooks), {'pre_llm_call', 'transform_tool_result', 'post_llm_call'})
+        self.assertEqual(self.ctx.delegation.name, 'subscription_team')
         self.assertFalse(hasattr(tb, 'LocalContextEngine'), 'no context engine: the official compressor owns compaction')
 
     def test_defaults_and_validation(self):

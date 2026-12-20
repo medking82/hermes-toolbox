@@ -6,9 +6,8 @@ Design rules:
 - Simple messages get nothing. A note already in the transcript is not repeated.
 - Optional failures stay in the status panel, never in the model's context.
 """
-# No context engine is exported: the official ContextCompressor owns compaction (prepared, in-place,
-# manual). A stale `context.engine: hermes-toolbox` therefore falls back to it instead of disabling
-# compression. Toolbox only picks its summary model (team.Team.compression).
+# No context engine and no compressor changes: the official ContextCompressor owns compaction and its
+# summary model (auxiliary.compression). A stale `context.engine: hermes-toolbox` falls back to it.
 from . import team as team_mod
 
 import json
@@ -16,7 +15,7 @@ import re
 import threading
 import time
 
-VERSION = '5.5.1'
+VERSION = '5.6.0'
 PRESETS = ('off', 'smart', 'deep')
 DEFAULTS = {'preset': 'off', 'neo': True, 'ai': False}
 STATE_KEY = 'settings_v4'

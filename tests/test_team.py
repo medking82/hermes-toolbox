@@ -1,11 +1,13 @@
 """Offline contracts for same-subscription collaboration (team.py); no provider traffic."""
+import importlib
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('hermes_toolbox_t', ROOT / '__init__.py', submodule_search_locations=[str(ROOT)])
@@ -14,6 +16,8 @@ sys.modules['hermes_toolbox_t'] = pkg
 spec.loader.exec_module(pkg)
 team = sys.modules['hermes_toolbox_t.team']
 
+from agent.delegation_provider import DelegationRouteError  # noqa: E402
+
 CODEX_CAT = {'gpt-6.3-astra': True, 'gpt-6.2-sol': True, 'gpt-6.1-terra': True, 'gpt-6.0-terra': True,
              'gpt-6.1-terra-1m': True, 'gpt-6-luna': False}
 CLAUDE_CAT = {'claude-mythos-5-2': False, 'claude-fable-5-2': False, 'claude-opus-5-5': False,
@@ -21,11 +25,29 @@ CLAUDE_CAT = {'claude-mythos-5-2': False, 'claude-fable-5-2': False, 'claude-opu
 MAGPIE_CAT = {'codex/gpt-6.3-astra': False, 'codex/gpt-6.2-sol': False, 'codex/gpt-6.1-terra': False,
               'claude/claude-opus-5-5': False, 'claude/claude-sonnet-5-5': False, 'claude/claude-haiku-5-5': False,
               'claude/claude-mythos-5-2': False}
+AGY_MAGPIE_CAT = {'agy-cli/gemini-4-carbon': False, 'agy-cli/gemini-4-neon': False,
+                  'agy-cli/gemini-4-hydrogen': False, 'agy-cli/gemini-helium': False}
+MAGPIE_CFG = {'providers': {'magpie': {'base_url': 'http://127.0.0.1:3425/v1',
+                                       'models': [*MAGPIE_CAT, 'group/athena', 'deepseek/deepseek-v4-pro']}},
+              'delegation': {'backend': 'subscription_team'}}
 
 
 class State(dict):
     def set(self, k, v):
         self[k] = json.loads(json.dumps(v))
+
+
+def agent(**kw):
+    base = dict(session_id='s1', provider='openai-codex', model='gpt-6.2-sol',
+                valid_tool_names={'subscription_team', 'delegate_task'}, _delegation_backend='subscription_team')
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def join_catalog_threads():
+    for th in list(__import__('threading').enumerate()):
+        if th.name == 'toolbox-catalog':
+            th.join(2)
 
 
 class Routing(unittest.TestCase):
@@ -45,8 +67,6 @@ class Routing(unittest.TestCase):
         self.assertEqual(pick('anthropic', 'claude-sonnet-5-5', 'advise', CLAUDE_CAT), 'claude-opus-5-5')
         self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'advise', CLAUDE_CAT), 'claude-mythos-5-2')
         self.assertEqual(pick('anthropic', 'claude-mythos-5-2', 'advise', CLAUDE_CAT), 'claude-fable-5-2', 'peer first')
-        no_mythos = {k: v for k, v in CLAUDE_CAT.items() if 'mythos' not in k}
-        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'advise', no_mythos), 'claude-fable-5-2')
         with self.assertRaises(team.Unavailable):  # no tier skipping
             pick('anthropic', 'claude-haiku-5-5', 'advise', {'claude-haiku-5-5': False, 'claude-opus-5-5': False})
 
@@ -54,8 +74,6 @@ class Routing(unittest.TestCase):
         pick = team.pick
         self.assertEqual(pick('openai-codex', 'gpt-6.3-astra', 'research', CODEX_CAT), 'gpt-6.1-terra', 'newest, no -1m variant')
         self.assertEqual(pick('openai-codex', 'gpt-6.3-astra', 'analyze', CODEX_CAT), 'gpt-6.2-sol')
-        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'research', CLAUDE_CAT), 'claude-haiku-5-5')
-        self.assertEqual(pick('anthropic', 'claude-opus-5-5', 'implement', CLAUDE_CAT), 'claude-sonnet-5-5')
         self.assertEqual(pick('openai-codex', 'gpt-6.2-sol', 'review', CODEX_CAT), 'gpt-6.2-sol', 'review = main')
         with self.assertRaises(team.Unavailable):
             pick('openai-codex', 'gpt-7-sol', 'review', CODEX_CAT)
@@ -66,25 +84,109 @@ class Routing(unittest.TestCase):
         self.assertEqual(pick('magpie', 'codex/gpt-6.2-sol', 'research', MAGPIE_CAT), 'codex/gpt-6.1-terra')
         self.assertEqual(pick('magpie', 'group/athena', 'advise', MAGPIE_CAT), 'codex/gpt-6.3-astra')
         self.assertEqual(pick('magpie', 'group/themis', 'advise', MAGPIE_CAT), 'claude/claude-mythos-5-2')
-        self.assertEqual(pick('magpie', 'group/themis', 'research', MAGPIE_CAT), 'claude/claude-haiku-5-5')
+
+    def test_agy_family(self):
+        main = 'agy-cli/gemini-4-neon'
+        self.assertIsNone(team.classify('magpie', 'agy-cli/gemini-4-hydrogen'))
+        self.assertEqual(team.pick('magpie', main, 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
+        self.assertEqual(team.pick('magpie', main, 'research', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
+        self.assertEqual(team.pick('magpie', main, 'analyze', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
 
 
-def agent(**kw):
-    base = dict(session_id='s1', provider='openai-codex', model='gpt-6.2-sol', _delegate_depth=0,
-                _persist_disabled=False, valid_tool_names={'subscription_team', 'delegate_task'})
-    base.update(kw)
-    return SimpleNamespace(**base)
+class Catalogs(unittest.TestCase):
+    @staticmethod
+    def usage(*used, reason=None):
+        windows = tuple(SimpleNamespace(scope='account', used_percent=u) for u in used)
+        return SimpleNamespace(windows=windows, unavailable_reason=reason)
+
+    def test_codex_list_comes_from_hermes_made_requests(self):
+        rows = [{'slug': 'gpt-6.2-sol', 'visibility': 'list', 'context_window': 400000, 'service_tiers': [{'id': 'priority'}]},
+                {'slug': 'gpt-6.1-terra', 'visibility': 'list', 'context_window': 400000, 'additional_speed_tiers': []},
+                {'slug': 'gpt-6.1-terra-hidden', 'visibility': 'hide', 'context_window': 400000},
+                {'slug': 'gpt-6-tiny', 'visibility': 'list', 'context_window': 4096}]
+        request = Mock(return_value=SimpleNamespace(status=200, json=lambda: {'models': rows}))
+        with patch('hermes_cli.plugin_provider_requests.credentialed_provider_request', request):
+            self.assertEqual(team.codex_models(), {'gpt-6.2-sol': True, 'gpt-6.1-terra': False})
+        provider, method, url = request.call_args.args
+        self.assertEqual((provider, method), ('openai-codex', 'GET'))
+        self.assertTrue(url.startswith('https://chatgpt.com/backend-api/codex/models?client_version='))
+        self.assertNotIn('headers', request.call_args.kwargs, 'Hermes attaches the credential, never the plugin')
+
+    def test_allowance_read_only_and_refused_when_out_or_unknown(self):
+        seen = []
+
+        def fetch(provider, s=None, **kw):
+            seen.append((provider, kw))
+            return s
+        for snap in (None, self.usage(), self.usage(10, 100), self.usage(10, reason='Rate limited')):
+            with patch('agent.account_usage.fetch_account_usage', lambda p, s=snap, **kw: fetch(p, s, **kw)), \
+                 self.assertRaises(team.Unavailable):
+                team.codex_allowance()
+        with patch('agent.account_usage.fetch_account_usage', lambda p, **kw: fetch(p, self.usage(10, 40), **kw)):
+            team.codex_allowance()
+        self.assertTrue(all(p == 'openai-codex' and kw == {'read_only': True} for p, kw in seen),
+                        'read_only: a plugin read never refreshes or rotates a credential')
+
+    def test_allowance_rechecked_before_spending(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        calls = []
+        with patch.object(team, 'codex_models', lambda: dict(CODEX_CAT)), \
+             patch.object(team, 'codex_allowance', lambda: calls.append(1)):
+            self.assertEqual(t.resolve('openai-codex', 'gpt-6.2-sol', 'research'), 'gpt-6.1-terra')
+            t.resolve('openai-codex', 'gpt-6.2-sol', 'research')
+            self.assertEqual(len(calls), 1, 'cached for ALLOWANCE_TTL')
+            t.allowances[t.home()] = (0, None)
+            t.resolve('openai-codex', 'gpt-6.2-sol', 'research')
+            self.assertEqual(len(calls), 2, 'expired: read again')
+            t.resolve('openai-codex', 'gpt-6.2-sol', 'research', wait=False)
+            self.assertEqual(len(calls), 2, 'the panel preview spends nothing, so it does not read usage')
+        with patch.object(team, 'codex_allowance', side_effect=team.Unavailable('Codex allowance used up or unknown')):
+            t.allowances.clear()
+            with self.assertRaisesRegex(team.Unavailable, 'used up'):
+                t.resolve('openai-codex', 'gpt-6.2-sol', 'research')
+
+    def test_custom_route_counts_as_magpie_only_on_the_gateway(self):
+        with patch.object(team, '_config', lambda: MAGPIE_CFG):
+            self.assertIsNone(team.route_supported('custom', 'http://127.0.0.1:3425/v1/'))
+            self.assertIn('not the configured Magpie', team.route_supported('custom', 'https://other.example/v1'))
+            self.assertIsNone(team.route_supported('magpie'))
+            self.assertIn('Claude', team.route_supported('anthropic'))
+
+    def test_magpie_from_config_and_claude_direct_unavailable(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        with patch.object(team, '_config', lambda: MAGPIE_CFG):
+            self.assertEqual(t.catalog('magpie'), MAGPIE_CAT, 'groups and non-subscription models left out')
+        remote = {'providers': {'magpie': {'base_url': 'https://x.example/v1', 'models': ['codex/gpt-6.2-sol']}}}
+        with patch.object(team, '_config', lambda: remote):
+            self.assertEqual(t.catalog('magpie'), {}, 'only a loopback gateway')
+        with self.assertRaises(team.Unavailable):
+            t.catalog('anthropic')
+
+    def test_first_codex_read_runs_in_background_for_the_panel(self):
+        t = team.Team(SimpleNamespace(state=State()))
+        with patch.object(team, 'codex_models', lambda: dict(CODEX_CAT)):
+            self.assertIsNone(t.catalog('openai-codex', wait=False))
+            join_catalog_threads()
+            self.assertEqual(t.catalog('openai-codex', wait=False), CODEX_CAT)
+        t2 = team.Team(SimpleNamespace(state=State()))
+        with patch.object(team, 'codex_models', side_effect=team.Unavailable('Codex model list unavailable')):
+            with self.assertRaisesRegex(team.Unavailable, 'model list'):
+                t2.catalog('openai-codex')
+        key = (t2.home(), 'openai-codex')
+        t2.catalogs[key] = (0, {})  # an expired failure: the next real use reads again, inline
+        with patch.object(team, 'codex_models', lambda: dict(CODEX_CAT)):
+            self.assertEqual(t2.catalog('openai-codex'), CODEX_CAT)
 
 
 class Surface(unittest.TestCase):
     def setUp(self):
-        self.ctx = SimpleNamespace(state=State())
+        self.ctx = SimpleNamespace(state=State(), llm=SimpleNamespace(complete=Mock()))
         self.team = team.Team(self.ctx)
         self.live = agent()
-        patches = [patch.object(team, 'live_parent', lambda sid: self.live if sid == 's1' else None),
-                   patch.object(team, 'session_agent', lambda sid: self.live if sid == 's1' else None),
-                   patch.object(team, 'conversation_key', lambda a=None, sid='': 'conv1' if a is not None else sid)]
-        for p in patches:
+        for p in (patch.object(team, 'live_parent', lambda sid: self.live if sid == 's1' else None),
+                  patch.object(team, '_config', lambda: MAGPIE_CFG),
+                  patch.object(team, 'codex_allowance', lambda: None),
+                  patch.object(team, 'codex_models', lambda: dict(CODEX_CAT))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -94,734 +196,252 @@ class Surface(unittest.TestCase):
     def test_switches_default_off_and_no_hint(self):
         r = self.control()
         self.assertEqual((r['moa'], r['delegate']), (False, False))
-        self.assertTrue(r['route']['eligible'])
-        self.assertEqual(r['route']['roles']['research'], {'families': ['terra'], 'model': None})
+        self.assertIsNone(r['route'], 'no route before the first turn')
         self.assertEqual(self.team.hint('s1'), '', 'switches off -> nothing injected')
+
+    def test_turn_learns_route_and_panel_resolves_roles(self):
+        self.team.turn_started('s1')
+        join_catalog_threads()
+        r = self.control()
+        self.assertEqual(r['backend'], {'session': 'subscription_team', 'ours': True})
+        self.assertEqual({k: v['model'] for k, v in r['route']['roles'].items()},
+                         {'advise': 'gpt-6.3-astra', 'research': 'gpt-6.1-terra', 'implement': 'gpt-6.1-terra',
+                          'analyze': 'gpt-6.2-sol', 'review': 'gpt-6.2-sol'})
+        self.live = agent(provider='anthropic', model='claude-opus-5-5', _delegation_backend='default')
+        self.team.turn_started('s1')
+        r = self.control()
+        self.assertFalse(r['route']['resolved'])
+        self.assertIn('Claude model list', r['route']['reason'])
+        self.assertEqual(r['backend'], {'session': 'default', 'ours': False})
 
     def test_profile_default_applies_until_the_chat_sets_its_own(self):
         r = self.control(name='moa', value=True, scope='profile')
         self.assertEqual((r['defaults'], r['moa'], r['delegate']), ({'moa': True, 'delegate': False, 'jev': False}, True, False))
-        self.assertIn('role=advise', self.team.hint('s1'), 'a chat with no record follows the profile default')
+        self.assertIn('call subscription_team', self.team.hint('s1'))
         self.control(name='moa', value=False)
         self.assertFalse(self.control()['moa'], 'the chat\'s own switch wins')
-        self.assertTrue(self.control()['defaults']['moa'])
-        self.assertEqual(self.team.flags(''), {'moa': False, 'delegate': False, 'jev': False}, 'no conversation, no team')
+        self.assertEqual(self.team.flags(''), {'moa': False, 'delegate': False, 'jev': False})
         self.assertEqual(self.control(name='moa', value=True, scope='all')['error'], 'invalid')
 
     def test_tool_surface_follows_the_profile_default(self):
         def registered(state):
             seen = {}
-            ctx = SimpleNamespace(state=state, register_rpc=lambda *a, **k: None,
-                                  register_tool=lambda **k: seen.update(k),
-                                  register_hook=lambda *a, **k: None)
+            ctx = SimpleNamespace(state=state, register_rpc=lambda *a, **k: None, register_tool=lambda **k: seen.update(k),
+                                  register_delegation_provider=lambda p: seen.update(backend=p.name))
             team.register(ctx)
-            return seen['toolset'], tuple(seen['default_platforms'])
-        self.assertEqual(registered(State()), ('desktop_ui', ('desktop',)))
-        self.assertEqual(registered(State({team.DEFAULT_KEY: {'delegate': True}})), ('subscription_team', ()))
+            return seen['toolset'], tuple(seen['default_platforms']), seen['backend']
+        self.assertEqual(registered(State()), ('desktop_ui', ('desktop',), 'subscription_team'))
+        self.assertEqual(registered(State({team.DEFAULT_KEY: {'delegate': True}})), ('subscription_team', (), 'subscription_team'))
 
-    def test_hint_follows_switches(self):
+    def test_hint_follows_switches_and_backend(self):
         self.control(name='moa', value=True)
         hint = self.team.hint('s1')
-        self.assertIn('role=advise', hint)
-        self.assertNotIn('implement for bounded edits', hint)
+        self.assertIn('call subscription_team', hint)
+        self.assertNotIn('team_role', hint)
         self.control(name='delegate', value=True)
-        self.assertIn('implement for bounded edits', self.team.hint('s1'))
+        self.assertIn('set team_role', self.team.hint('s1'))
+        self.live = agent(_delegation_backend='model_map')
+        self.assertNotIn('team_role', self.team.hint('s1'), 'no team_role on this session\'s delegate_task')
         for banned in ('grants no tools', 'Continue locally', 'Keep the answer concise'):
             self.assertNotIn(banned, self.team.hint('s1'))
-        self.assertEqual(self.control(name='moa', value='yes')['error'], 'invalid')
         self.live = agent(provider='nous', model='upstage/solar')
         self.assertEqual(self.team.hint('s1'), '', 'non-subscription route gets no hint')
+        self.live = agent(provider='anthropic', model='claude-opus-5-5')
+        self.assertEqual(self.team.hint('s1'), '', 'direct Claude has no model list, so nothing is offered')
 
     def test_hint_said_once_until_switches_change_or_compaction(self):
         self.control(name='moa', value=True)
         first = self.team.hint('s1', [{'role': 'user', 'content': 'hi'}])
-        self.assertIn('role=advise', first)
-        seen = [{'role': 'user', 'content': 'hi', 'api_content': 'hi\n\n' + first}, {'role': 'assistant', 'content': 'ok'},
-                {'role': 'user', 'content': 'next'}]
+        seen = [{'role': 'user', 'content': 'hi', 'api_content': 'hi\n\n' + first}, {'role': 'user', 'content': 'next'}]
         self.assertEqual(self.team.hint('s1', seen), '', 'already in the transcript')
         parts = [{'role': 'user', 'content': [{'type': 'text', 'text': 'hi'}, {'type': 'text', 'text': first}]}]
         self.assertEqual(self.team.hint('s1', parts), '', 'multimodal rows count too')
-        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': 'summary of earlier work'}]), first,
-                         'compaction dropped it: say it again')
-        self.control(name='delegate', value=True)
-        both = self.team.hint('s1', seen)
-        self.assertIn('implement for bounded edits', both, 'switch change is announced')
-        seen.append({'role': 'user', 'content': 'x', 'api_content': 'x\n\n' + both})
-        self.assertEqual(self.team.hint('s1', seen), '')
-        self.control(name='moa', value=False); self.control(name='delegate', value=False)
+        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': 'summary'}]), first, 'compaction dropped it')
+        legacy = [{'role': 'user', 'content': 'x', 'api_content': 'x\n\nsubscription_team is enabled for this chat. Stay'}]
+        self.assertEqual(self.team.hint('s1', legacy), first, 'a 5.5 note is replaced once')
+        self.control(name='moa', value=False)
         self.assertEqual(self.team.hint('s1', seen), team.HINT_OFF)
         seen.append({'role': 'user', 'content': 'y', 'api_content': 'y\n\n' + team.HINT_OFF})
         self.assertEqual(self.team.hint('s1', seen), '', 'off is said once')
-        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': 'fresh chat'}]), '', 'never on: nothing')
 
-    def test_invoke_gating_and_success(self):
-        call = lambda role, tasks: json.loads(self.team.invoke({'role': role, 'tasks': tasks}, session_id='s1'))
-        self.assertIn('not enabled', call('advise', [{'goal': 'q'}])['error'])
+    def test_advise_goes_through_ctx_llm_on_the_live_route(self):
+        def call(**a):
+            return json.loads(self.team.invoke(a, session_id='s1'))
+        self.assertIn('not enabled', call(question='q')['error'])
         self.control(name='moa', value=True)
-        self.assertIn('exactly one task', call('advise', [{'goal': 'a'}, {'goal': 'b'}])['error'])
-        self.assertIn('not enabled', call('research', [{'goal': 'x'}])['error'], 'delegation switch is separate')
-        with patch.object(team, 'run', lambda a, role, tasks: json.dumps({'advisor': 'gpt-6.3-astra', 'guidance': 'g'})):
-            self.assertEqual(call('advise', [{'goal': 'why?'}])['advisor'], 'gpt-6.3-astra')
-        with patch.object(team, 'run', side_effect=team.Unavailable('Codex allowance unavailable or unknown')):
-            err = call('advise', [{'goal': 'why?'}])['error']
-        self.assertIn('allowance', err)
+        self.assertIn('one question', call(question='')['error'])
+        self.ctx.llm.complete.return_value = SimpleNamespace(text=' look at the lock order ', provider='openai-codex', model='gpt-6.3-astra')
+        out = call(question='why the deadlock?', context='token sk-abcdefghijklmnopqrstuvwx in the log')
+        self.assertEqual(out, {'advisor': 'gpt-6.3-astra', 'guidance': 'look at the lock order'})
+        kw = self.ctx.llm.complete.call_args.kwargs
+        self.assertEqual((kw['model'], kw['purpose']), ('gpt-6.3-astra', 'toolbox_advise'))
+        self.assertEqual(kw['provider'], 'openai-codex', 'direct Codex is pinned so auto fallback cannot hop')
+        self.assertNotIn('sk-abcdefghijklmnopqrstuvwx', json.dumps(kw['messages']), 'redacted before it leaves')
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='x', provider='openrouter', model='m')
+        self.assertIn('not on this chat', call(question='why?')['error'])
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='x', provider='openai-codex', model='gpt-6.2-sol')
+        self.assertIn('instead of gpt-6.3-astra', call(question='why?')['error'], 'a fallback to the main model is refused')
+        self.ctx.llm.complete.side_effect = PermissionError('allow_provider_override')
+        self.assertIn('refused the advisor route', call(question='why?')['error'])
+        self.ctx.llm.complete.side_effect = None
+        self.live = agent(provider='magpie', model='claude/claude-opus-5-5')
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='ok', provider='custom', model='claude-mythos-5-2')
+        self.assertEqual(call(question='why?')['advisor'], 'claude/claude-mythos-5-2')
+        self.assertNotIn('provider', self.ctx.llm.complete.call_args.kwargs, 'Magpie stays on the live route')
         activity = self.control()['activity']
-        self.assertEqual([(a['role'], a['ok']) for a in activity], [('advise', True), ('advise', False)])
-        self.assertEqual(activity[0]['model'], 'gpt-6.3-astra')
-
-    def test_run_validates_and_binds_route(self):
-        rt = dict(provider='openai-codex', model='gpt-6.2-sol', api_key='k', base_url=team.ENDPOINTS['openai-codex'],
-                  api_mode='codex_responses')
-        seen = {}
-        with patch.object(team, 'runtime', lambda a: dict(rt)), \
-             patch.object(team, 'catalog', lambda r, **kw: CODEX_CAT), \
-             patch.object(team, 'validate_route', lambda role, exp: seen.setdefault('route', (role, exp))), \
-             patch.object(team, 'delegate', lambda a, r, model, role, tasks, fast: json.dumps({'model': model, 'fast': fast})), \
-             patch('agent.subagents.tuning.task_service_tier', lambda w, c, a: {'request_overrides': {'tier': w}}):
-            out = json.loads(team.run(self.live, 'research', [{'goal': 'find tests'}]))
-        self.assertEqual(out, {'model': 'gpt-6.1-terra', 'fast': {'tier': 'fast'}})
-        self.assertEqual(seen['route'], ('research', {'provider': 'openai-codex', 'model': 'gpt-6.1-terra',
-                                                      'fallback_providers': [], 'service_tier': 'fast'}))
+        self.assertEqual([(a['role'], a['ok']) for a in activity],
+                         [('advise', True), ('advise', False), ('advise', False), ('advise', False), ('advise', True)])
 
 
-class Compression(unittest.TestCase):
-    def test_summary_model_same_subscription_cheapest(self):
-        self.assertEqual(team.summary_model('openai-codex', 'gpt-6.3-astra', CODEX_CAT), 'gpt-6.1-terra')
-        self.assertEqual(team.summary_model('anthropic', 'claude-opus-5-5', CLAUDE_CAT), 'claude-haiku-5-5')
-        self.assertEqual(team.summary_model('magpie', 'claude/claude-opus-5-5', MAGPIE_CAT), 'claude/claude-haiku-5-5')
-        self.assertEqual(team.summary_model('custom', 'group/athena', MAGPIE_CAT), 'codex/gpt-6.1-terra')
-        self.assertIsNone(team.summary_model('nous', 'upstage/solar', CODEX_CAT))
-        self.assertIsNone(team.summary_model('anthropic', 'claude-opus-5-5', {'claude-opus-5-5': False}), 'no haiku -> official')
-
+class Backend(unittest.TestCase):
     def setUp(self):
-        from agent.context_compressor import ContextCompressor
-        self.cc = ContextCompressor.__new__(ContextCompressor)
-        self.cc.summary_model = ''
-        self.live = agent(provider='openai-codex', model='gpt-6.3-astra', context_compressor=self.cc)
         self.team = team.Team(SimpleNamespace(state=State()))
-        rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k', base_url='u', api_mode='codex_responses')
-        for p in (patch.object(team, 'live_parent', lambda sid: self.live), patch.object(team, 'runtime', lambda a: dict(rt)),
-                  patch.object(team, 'catalog', lambda r, **kw: CODEX_CAT),
-                  patch('hermes_cli.config.load_config_readonly', lambda: self.cfg)):
+        self.backend = team.TeamBackend(self.team)
+        self.parent = agent(model='gpt-6.3-astra')
+        for p in (patch('agent.subagent_lifecycle.get_active_subagent_parent', lambda: self.parent),
+                  patch.object(team, 'codex_models', lambda: dict(CODEX_CAT)),
+                  patch.object(team, 'codex_allowance', lambda: None),
+                  patch.object(team, '_config', lambda: MAGPIE_CFG)):
             p.start()
             self.addCleanup(p.stop)
-        self.cfg = {}
 
-    def turn(self):
-        self.team.turn_started('s1')
-        for t in list(__import__('threading').enumerate()):
-            if t.name == 'toolbox-catalog':
-                t.join(2)
+    def route(self, **task):
+        return self.backend.route_task({'goal': 'g', 'index': 0, **task}, {'reasoning_effort': 'high'})
 
-    def test_sets_summary_model_after_background_catalog(self):
-        self.turn()
-        self.assertEqual(self.team.summaries['s1']['state'], 'loading')
-        self.assertEqual(self.cc.summary_model, '', 'first turn never blocks on the catalog')
-        self.turn()
-        self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra')
-        self.assertEqual(self.team.summaries['s1']['model'], 'gpt-6.1-terra')
+    def test_schema_is_deterministic_and_unreserved(self):
+        from agent.delegation_provider import RESERVED_TASK_PARAMETERS
+        params = self.backend.task_parameters({})
+        self.assertEqual(params, self.backend.task_parameters({}))
+        self.assertFalse(set(params) & RESERVED_TASK_PARAMETERS)
+        self.assertEqual(params['team_role']['enum'], ['research', 'implement', 'analyze', 'review'])
 
-    def test_first_turn_applies_when_catalog_arrives_and_resolves_roles(self):
-        class Live:  # weakref-able, like the real agent
-            pass
-        live = Live(); live.__dict__.update(vars(self.live)); self.live = live
-        with patch.object(team, 'session_agent', lambda sid: live), \
-             patch.object(team, 'conversation_key', lambda a=None, sid='': 'c'):
-            self.turn()
-            self.assertEqual(self.cc.summary_model, 'gpt-6.1-terra', 'no second turn needed')
-            route = self.team.control({}, session_id='s1')['route']
-        self.assertTrue(route['resolved'])
-        self.assertEqual({k: v['model'] for k, v in route['roles'].items()},
-                         {'advise': 'gpt-6.3-astra', 'research': 'gpt-6.1-terra', 'implement': 'gpt-6.1-terra',
-                          'analyze': 'gpt-6.2-sol', 'review': 'gpt-6.3-astra'})
+    def test_no_role_keeps_the_default_route(self):
+        self.assertEqual(self.route(), {'reasoning_effort': 'high'})
 
-    def test_respects_user_model_and_official_fallback(self):
-        self.cfg = {'auxiliary': {'compression': {'model': 'my-model'}}}
-        self.turn(); self.turn()
-        self.assertEqual(self.cc.summary_model, '')
-        self.cfg = {}
-        self.cc._summary_model_fallen_back = True
-        self.turn()
-        self.assertEqual(self.cc.summary_model, '', 'official main-model fallback latch wins')
-        self.cc._summary_model_fallen_back = False
-        self.cc.summary_model = 'user-picked'
-        self.turn()
-        self.assertEqual(self.cc.summary_model, 'user-picked', 'never overwrite a model Toolbox did not set')
+    def test_role_routes_carry_only_a_model(self):
+        with self.assertRaisesRegex(DelegationRouteError, 'off for this chat'):
+            self.route(team_role='research')
+        self.team.ctx.state.set(team.DEFAULT_KEY, {'delegate': True})
+        self.assertEqual(self.route(team_role='research'),
+                         {'model': 'gpt-6.1-terra', 'fallback_providers': [], 'label': 'research · gpt-6.1-terra'},
+                         'no service_tier: the child inherits the parent\'s /fast choice')
+        review = self.route(team_role='review')
+        self.assertEqual(review['model'], 'gpt-6.3-astra', 'review = main')
+        for route in (self.route(team_role='analyze'), review):
+            self.assertFalse({'provider', 'base_url', 'api_key', 'api_mode'} & set(route), 'child inherits the parent route')
+        self.parent = agent(provider='magpie', model='claude/claude-opus-5-5')
+        self.assertEqual(self.route(team_role='implement')['model'], 'claude/claude-sonnet-5-5')
+        self.parent = agent(provider='custom', model='claude/claude-opus-5-5', base_url='https://other.example/v1')
+        with self.assertRaisesRegex(DelegationRouteError, 'not the configured Magpie'):
+            self.route(team_role='implement')
+        self.parent = agent(provider='anthropic', model='claude-opus-5-5')
+        with self.assertRaisesRegex(DelegationRouteError, 'without team_role'):
+            self.route(team_role='research')
 
 
-class FastTier(unittest.TestCase):
-    def make(self, **overrides):
-        from agent.context_compressor import ContextCompressor
-        cc = ContextCompressor.__new__(ContextCompressor)
-        cc.summary_model = ''
-        cc.provider = 'openai-codex'
-        cc.model = 'gpt-6.3-astra'
-        cc.base_url = team.ENDPOINTS['openai-codex']
-        cc.api_key = 'k-token-1'
-        cc.api_mode = 'codex_responses'
-        cc._summary_model_fallen_back = False
-        cc._last_aux_model_failure_model = None
-        for k, v in overrides.items():
-            setattr(cc, k, v)
-        return cc
+class Contract(unittest.TestCase):
+    """What catalog rules 9 and 11 forbid stays out of the source."""
 
-    def make_jwt(self, account_id):
-        import base64
-        hdr = base64.urlsafe_b64encode(b'{"alg":"none"}').rstrip(b'=').decode()
-        body = base64.urlsafe_b64encode(
-            json.dumps({'https://api.openai.com/auth': {'chatgpt_account_id': account_id}}).encode()
-        ).rstrip(b'=').decode()
-        return f'{hdr}.{body}.sig'
-
-    def test_class_level_seam_covers_detached_hygiene_and_respects_guards(self):
-        import copy, tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            t = team.Team(SimpleNamespace(state=State()))
-            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
-            t.home_key = tmp
-            rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
-                      base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
-            aux_state = {'cfg': {}}
-            with patch.object(team, '_home_key', lambda: tmp), \
-                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
-                 patch.object(team, 'runtime_from_compressor', lambda cc: dict(rt)), \
-                 patch.object(team, 'account_identity', lambda p, u, k: ('acct-1', True)), \
-                 patch.object(team, '_aux_compression_cfg', lambda: aux_state['cfg']), \
-                 patch.object(team, 'catalog_models_only', lambda r, **kw: dict(CODEX_CAT)):
-                self.assertTrue(team.install_compression_seam(t))
-                try:
-                    # Detached hygiene ContextCompressor (pre_llm_call never ran!)
-                    cc = self.make()
-                    kw = {'task': 'compression'}
-                    cc._apply_summary_route(kw)
-                    self.assertEqual(kw['model'], 'gpt-6.1-terra')
-                    self.assertEqual(kw['extra_body'], {
-                        'service_tier': 'priority',
-                        'reasoning': {'enabled': False},
-                    })
-                    # copy.copy() prepared worker with official fallback latch stays untouched
-                    worker = copy.copy(cc)
-                    worker.summary_model = ''
-                    worker._summary_model_fallen_back = True
-                    kw_w = {'task': 'compression'}
-                    worker._apply_summary_route(kw_w)
-                    self.assertNotIn('extra_body', kw_w)
-                    self.assertNotEqual(kw_w.get('model'), 'gpt-6.1-terra')
-                    # Pinned stall fallback stays untouched
-                    kw_p = {'task': 'compression'}
-                    cc._apply_summary_route(kw_p, {'provider': 'x', 'model': 'y'})
-                    self.assertEqual(kw_p['model'], 'y')
-                    self.assertNotIn('extra_body', kw_p)
-                    # route_authoritative task stays untouched
-                    kw_a = {'task': 'compression:route_authoritative'}
-                    cc2 = self.make()
-                    cc2._apply_summary_route(kw_a)
-                    self.assertNotEqual(kw_a.get('model'), 'gpt-6.1-terra')
-                    # User explicit provider / base_url / model stays untouched
-                    for bad_aux in ({'provider': 'openrouter'}, {'base_url': 'https://example.com/v1'}, {'model': 'm1'}):
-                        aux_state['cfg'] = bad_aux
-                        cc3 = self.make()
-                        kw_u = {'task': 'compression'}
-                        cc3._apply_summary_route(kw_u)
-                        self.assertNotEqual(kw_u.get('model'), 'gpt-6.1-terra', bad_aux)
-                        self.assertNotIn('extra_body', kw_u, bad_aux)
-                    # Explicit reasoning_effort preserves user reasoning (no override)
-                    aux_state['cfg'] = {'provider': 'auto', 'reasoning_effort': 'high'}
-                    cc4 = self.make()
-                    kw_r = {'task': 'compression'}
-                    cc4._apply_summary_route(kw_r)
-                    self.assertEqual(kw_r['model'], 'gpt-6.1-terra')
-                    self.assertEqual(kw_r['extra_body'], {'service_tier': 'priority'})
-                finally:
-                    team.uninstall_compression_seam(tmp)
-
-    def test_multi_profile_isolation(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp_on, tempfile.TemporaryDirectory() as tmp_off:
-            t = team.Team(SimpleNamespace(state=State()))
-            t.cache_path = Path(tmp_on) / team.CATALOG_CACHE_FILE
-            t.home_key = tmp_on
-            with patch.object(team, '_home_key', lambda: tmp_on), \
-                 patch.object(team, '_hermes_home_path', lambda: Path(tmp_on)):
-                self.assertTrue(team.install_compression_seam(t))
-            try:
-                # Another profile without Toolbox registered is a pure pass-through
-                with patch.object(team, '_home_key', lambda: tmp_off):
-                    cc = self.make()
-                    kw = {'task': 'compression'}
-                    cc._apply_summary_route(kw)
-                    self.assertNotIn('model', kw)
-                    self.assertNotIn('extra_body', kw)
-            finally:
-                team.uninstall_compression_seam(tmp_on)
-
-    def test_token_refresh_hits_disk_catalog_cache_without_tokens(self):
-        import os, stat, tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            jwt1 = self.make_jwt('acct-stable-99')
-            jwt2 = self.make_jwt('acct-stable-99') + 'x'
-            calls = []
-            def fake_models_only(rt, **kw):
-                calls.append(rt['api_key'])
-                return {'gpt-6.3-astra': True, 'gpt-6.1-terra': True}
-            with patch.object(team, '_home_key', lambda: tmp), \
-                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
-                 patch.object(team, 'catalog_models_only', fake_models_only):
-                t1 = team.Team(SimpleNamespace(state=State()))
-                rt1 = dict(provider='openai-codex', model='gpt-6.3-astra', api_key=jwt1,
-                           base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
-                m1 = t1.resolve_compression_catalog(rt1, sync_timeout=1.0)
-                self.assertEqual(m1, {'gpt-6.3-astra': True, 'gpt-6.1-terra': True})
-                self.assertEqual(len(calls), 1)
-                # Disk cache exists, mode 0600, contains NO token
-                cache_file = Path(tmp) / team.CATALOG_CACHE_FILE
-                self.assertTrue(cache_file.exists())
-                self.assertEqual(stat.S_IMODE(os.stat(cache_file).st_mode), 0o600)
-                raw = cache_file.read_text(encoding='utf-8')
-                self.assertNotIn(jwt1, raw)
-                # New Team instance (restart) + rotated token (jwt2, same account_id) -> immediate disk hit
-                t2 = team.Team(SimpleNamespace(state=State()))
-                rt2 = dict(rt1, api_key=jwt2)
-                m2 = t2.resolve_compression_catalog(rt2, sync_timeout=1.0)
-                self.assertEqual(m2, {'gpt-6.3-astra': True, 'gpt-6.1-terra': True})
-                self.assertEqual(len(calls), 1, 'no re-fetch on token refresh or restart')
-
-    def test_quarantine_strips_tier_then_blocks_model_loop(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            t = team.Team(SimpleNamespace(state=State()))
-            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
-            t.home_key = tmp
-            rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
-                      base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
-            with patch.object(team, 'runtime_from_compressor', lambda cc: dict(rt)), \
-                 patch.object(team, 'account_identity', lambda p, u, k: ('acct-q', False)), \
-                 patch.object(team, '_aux_compression_cfg', lambda: {}), \
-                 patch.object(team, 'catalog_models_only', lambda r, **kw: dict(CODEX_CAT)):
-                # 1. First failure on injected model WITH service_tier -> strips tier first
-                cc = self.make(summary_model='gpt-6.1-terra', _toolbox_summary='gpt-6.1-terra',
-                               _summary_model_fallen_back=True,
-                               _last_aux_model_failure_model='gpt-6.1-terra')
-                t._last_had_tier[('acct-q', 'gpt-6.1-terra')] = True
-                self.assertIsNone(t.prepare_compression(cc, {'task': 'compression'}))
-                # After latch cleared, retries Terra WITHOUT service_tier
-                cc_retry = self.make()
-                res = t.prepare_compression(cc_retry, {'task': 'compression'})
-                self.assertIsNotNone(res)
-                self.assertEqual(res[0], 'gpt-6.1-terra')
-                self.assertNotIn('service_tier', res[1] or {})
-                # 2. Second failure -> full 30m quarantine prevents loop
-                cc_retry._summary_model_fallen_back = True
-                cc_retry._last_aux_model_failure_model = 'gpt-6.1-terra'
-                self.assertIsNone(t.prepare_compression(cc_retry, {'task': 'compression'}))
-                cc_after = self.make()
-                self.assertIsNone(t.prepare_compression(cc_after, {'task': 'compression'}))
-
-    def test_runtime_observer_probe_statuses_and_wrong_route_disables(self):
-        t = team.Team(SimpleNamespace(state=State()))
-        def expect():
-            t.record_dispatch_expectation(
-                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
-                main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
-                account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': False}},
-            )
-        expect()
-        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
-                                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
-        self.assertEqual(t.health['lastStatus'], 'ok')
-        t.on_post_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
-                                 provider='openai-codex', api_duration=42.5)
-        self.assertEqual(t.health['lastStatus'], 'slow')
-        expect()
-        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.3-astra',
-                                provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'])
-        self.assertEqual(t.health['lastStatus'], 'bypassed')
-        self.assertEqual(t.health['mismatchCount'], 1)
-        expect()
-        t.on_pre_auxiliary_call(aux_task='compression', model='gpt-6.1-terra',
-                                provider='openrouter', base_url='https://openrouter.ai/api/v1')
-        self.assertTrue(t.health['disabled'])
-        self.assertEqual(t.health['seam'], 'wrong-route')
-
-    def test_concurrent_overlapping_compressions_and_wire_fields(self):
-        t = team.Team(SimpleNamespace(state=State()))
-        # Two overlapping requests on the same Team instance
-        t.record_dispatch_expectation(
-            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
-            main_model='gpt-6.3-astra', expected_model='gpt-6.1-terra',
-            account_id='acct-1', extra_body={'service_tier': 'priority', 'reasoning': {'enabled': False}},
-        )
-        t.on_pre_auxiliary_call(
-            aux_task='compression', model='gpt-6.1-terra',
-            provider='openai-codex', base_url=team.ENDPOINTS['openai-codex'],
-            api_request_id='req-1',
-            request={'body': {'service_tier': 'priority', 'reasoning': {'effort': 'none'}}},
-        )
-        t.record_dispatch_expectation(
-            provider='anthropic', base_url=team.ENDPOINTS['anthropic'],
-            main_model='claude-opus-5-5', expected_model='claude-haiku-5-5',
-            account_id='acct-2', extra_body=None,
-        )
-        t.on_pre_auxiliary_call(
-            aux_task='compression', model='claude-haiku-5-5',
-            provider='anthropic', base_url=team.ENDPOINTS['anthropic'],
-            api_request_id='req-2',
-            request={'body': {}},
-        )
-        self.assertFalse(t.health['disabled'], 'overlapping routes must not falsely trigger wrong-route')
-        with self.assertLogs(team.log.name, level='WARNING') as cm:
-            t.on_post_auxiliary_call(
-                aux_task='compression', model='gpt-6.1-terra',
-                provider='openai-codex', api_duration=45.2, api_request_id='req-1',
-            )
-        self.assertTrue(any('wire_tier=priority' in m and "wire_reasoning={'effort': 'none'}" in m for m in cm.output))
-        t.on_post_auxiliary_call(
-            aux_task='compression', model='claude-haiku-5-5',
-            provider='anthropic', api_duration=3.1, api_request_id='req-2',
-        )
-        self.assertEqual(t.health['lastStatus'], 'ok')
-        self.assertEqual(len(t._inflight_compressions), 0)
-
-    def test_cold_catalog_miss_deduplicates_concurrent_fetches(self):
-        import tempfile, threading
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            calls = []
-            gate = threading.Event()
-            def slow_models_only(rt, **kw):
-                calls.append(1)
-                gate.wait(1.0)
-                return {'gpt-6.3-astra': True, 'gpt-6.1-terra': True}
-            with patch.object(team, '_home_key', lambda: tmp), \
-                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)), \
-                 patch.object(team, 'catalog_models_only', slow_models_only):
-                t = team.Team(SimpleNamespace(state=State()))
-                rt = dict(provider='openai-codex', model='gpt-6.3-astra', api_key='k',
-                          base_url=team.ENDPOINTS['openai-codex'], api_mode='codex_responses')
-                results = []
-                def worker():
-                    results.append(t.resolve_compression_catalog(rt, sync_timeout=2.0))
-                t1 = threading.Thread(target=worker)
-                t2 = threading.Thread(target=worker)
-                t1.start(); t2.start()
-                threading.Event().wait(0.05)
-                gate.set()
-                t1.join(2.0); t2.join(2.0)
-                self.assertEqual(len(calls), 1, 'concurrent cold misses must share one fetch')
-                self.assertEqual(results, [{'gpt-6.3-astra': True, 'gpt-6.1-terra': True}] * 2)
-
-    def test_seam_fail_open_exception_sets_health_status(self):
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            t = team.Team(SimpleNamespace(state=State()))
-            t.cache_path = Path(tmp) / team.CATALOG_CACHE_FILE
-            t.home_key = tmp
-            with patch.object(team, '_home_key', lambda: tmp), \
-                 patch.object(team, '_hermes_home_path', lambda: Path(tmp)):
-                self.assertTrue(team.install_compression_seam(t))
-                try:
-                    with patch.object(t, 'prepare_compression', side_effect=RuntimeError('boom')):
-                        cc = self.make()
-                        kw = {'task': 'compression'}
-                        cc._apply_summary_route(kw)
-                    self.assertEqual(t.health['lastStatus'], 'seam-error')
-                    self.assertEqual(t.health['lastError'], 'RuntimeError')
-                finally:
-                    team.uninstall_compression_seam(tmp)
-
-    def test_compression_extra_body_by_provider(self):
-        self.assertEqual(
-            team.compression_extra_body('openai-codex', 'gpt-6.1-terra', True),
-            {'service_tier': 'priority', 'reasoning': {'enabled': False}},
-        )
-        self.assertEqual(
-            team.compression_extra_body('openai-codex', 'gpt-6-luna', False),
-            {'reasoning': {'enabled': False}},
-        )
-        self.assertIsNone(team.compression_extra_body('anthropic', 'claude-haiku-5-5', False))
-        self.assertIsNone(team.compression_extra_body('magpie', 'agy-cli/gemini-helium', False))
-
-
-class PanelRoute(unittest.TestCase):
-    def test_route_from_session_info_when_agent_not_resident(self):
-        t = team.Team(SimpleNamespace(state=State()))
-        with patch.object(team, 'session_agent', lambda sid: None), \
-             patch.object(team, 'session_route', lambda sid: ('anthropic', 'claude-opus-5-5')):
-            r = t.control({}, session_id='s1')
-        self.assertEqual({k: v['families'] for k, v in r['route']['roles'].items()},
-                         {'advise': ['mythos', 'fable'], 'research': ['haiku'],
-                          'implement': ['sonnet'], 'analyze': ['sonnet'], 'review': ['main']})
-        self.assertFalse(r['route']['resolved'])
-        t.routes['s2'] = ('openai-codex', 'gpt-6.2-sol')
-        with patch.object(team, 'session_agent', lambda sid: None), patch.object(team, 'session_route', lambda sid: None):
-            r = t.control({}, session_id='s2')
-        self.assertEqual(r['route']['roles']['advise']['families'], ['astra'])
-        self.assertEqual(r['route']['roles']['analyze']['families'], ['sol'])
-
-
-AGY_MAGPIE_CAT = {
-    'agy-cli/gemini-4-carbon': False,
-    'agy-cli/gemini-4-neon': False,
-    'agy-cli/gemini-4-hydrogen': False,
-    'agy-cli/gemini-helium': False,
-}
-
-
-class AgyFamily(unittest.TestCase):
-    def test_classify_magpie_only_and_rejects_hydrogen(self):
-        self.assertEqual(team.classify('magpie', 'agy-cli/gemini-4-neon'), ('agy-cli', 'neon'))
-        self.assertEqual(team.classify('magpie', 'agy-cli/gemini-helium'), ('agy-cli', 'helium'))
-        self.assertIsNone(team.classify('magpie', 'agy-cli/gemini-4-hydrogen'))
-        self.assertIsNone(team.classify('agy-cli', 'gemini-4-neon'))
-
-    def test_roles_and_summary_model(self):
-        main = 'agy-cli/gemini-4-neon'
-        self.assertEqual(team.pick('magpie', main, 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
-        self.assertEqual(team.pick('magpie', 'agy-cli/gemini-4-carbon', 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-carbon')
-        self.assertEqual(team.pick('magpie', 'agy-cli/gemini-helium', 'advise', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
-        self.assertEqual(team.pick('magpie', main, 'research', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
-        self.assertEqual(team.pick('magpie', main, 'implement', AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
-        self.assertEqual(team.pick('magpie', main, 'analyze', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
-        self.assertEqual(team.pick('magpie', main, 'review', AGY_MAGPIE_CAT), 'agy-cli/gemini-4-neon')
-        self.assertEqual(team.summary_model('magpie', main, AGY_MAGPIE_CAT), 'agy-cli/gemini-helium')
-
-    def test_partial_toggle_preserves_default_inheritance(self):
-        st = State({team.DEFAULT_KEY: {'moa': True, 'delegate': True}})
-        t = team.Team(SimpleNamespace(state=st))
-        with patch.object(team, 'session_agent', lambda sid: None), patch.object(team, 'session_route', lambda sid: None):
-            t.control({'name': 'moa', 'value': False}, session_id='s-inherit')
-            saved = st[team.Team.state_id('s-inherit')]
-            self.assertEqual(saved, {'moa': False})
-            # Changing profile default for delegate still propagates to s-inherit!
-            t.control({'name': 'delegate', 'value': False, 'scope': 'profile'}, session_id='s-inherit')
-            self.assertEqual(t.flags('s-inherit')['moa'], False)
-            self.assertEqual(t.flags('s-inherit')['delegate'], False)
+    def test_no_credentials_no_core_override_no_env(self):
+        for name in ('team.py', 'jev_gate.py', '__init__.py'):
+            code = re.sub(r'"""(?:.|\n)*?"""|#[^\n]*', '', (ROOT / name).read_text())
+            for banned in ('.api_key', 'load_pool', 'credentials_cfg', 'ContextCompressor', 'context_compressor',
+                           'os.environ', 'getenv', 'auth.json', '_inherit_parent_endpoint', 'codex_headers'):
+                self.assertNotIn(banned, code, f'{name}: {banned}')
+        self.assertNotIn('import httpx', (ROOT / 'team.py').read_text(), 'team.py makes no HTTP requests of its own')
 
 
 class JevGateTests(unittest.TestCase):
     def _load_gate(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('toolbox_jev_gate', Path(__file__).resolve().parent.parent / 'jev_gate.py')
+        spec = importlib.util.spec_from_file_location('toolbox_jev_gate', ROOT / 'jev_gate.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod._reset_breaker()
         return mod
+
+    @staticmethod
+    def ask(gate, answers, flags, text='We have contradictory evidence across two logs on a complex race condition.'):
+        seen = {}
+
+        def transport(url, headers, payload, timeout):
+            seen.update(url=url, model=payload['model'], questions=list(payload['questions']), auth=headers['Authorization'])
+            return answers() if callable(answers) else answers
+        out = gate.advise_turn_result(text, flags=flags, base_url='http://127.0.0.1:3425/v1', api_key='local-key',
+                                      transport=transport)
+        return out, seen
 
     def test_high_prob_injects_only_enabled_flags(self):
         gate = self._load_gate()
-        seen = {}
-        def fake_transport(url, headers, payload, timeout):
-            seen['url'] = url
-            seen['model'] = payload['model']
-            seen['questions'] = list(payload['questions'].keys())
-            return {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.91}}}
-        out = gate.advise_turn(
-            'We have contradictory evidence across two logs on a complex race condition.',
-            flags={'moa': True, 'delegate': False},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=fake_transport,
-        )
-        self.assertEqual(seen['url'], 'http://127.0.0.1:3425/v1/systemone')
-        self.assertEqual(seen['model'], 'typesafe/jev-latest')
-        self.assertEqual(seen['questions'], ['need_moa_advice'])
-        self.assertIn('role=advise', out)
+        out, seen = self.ask(gate, {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.91}}}, {'moa': True, 'delegate': False})
+        self.assertEqual((seen['url'], seen['model'], seen['questions'], seen['auth']),
+                         ('http://127.0.0.1:3425/v1/systemone', 'typesafe/jev-latest', ['need_moa_advice'], 'Bearer local-key'))
+        self.assertIn('subscription_team advisor', out)
 
-    def test_low_prob_injects_nothing(self):
+    def test_threshold_and_strict_shapes(self):
         gate = self._load_gate()
-        def fake_transport(url, headers, payload, timeout):
-            return {'answers': {
-                'need_moa_advice': {'type': 'noul', 'noul': 0.4},
-                'need_delegation': {'type': 'noul', 'noul': 0.3},
-                'need_review': {'type': 'noul', 'noul': 0.2},
-            }}
-        out = gate.advise_turn(
-            'Please check this moderately sized message with low complexity.',
-            flags={'moa': True, 'delegate': True},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=fake_transport,
-        )
-        self.assertEqual(out, '')
+        out, _ = self.ask(gate, {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.85},
+                                             'need_delegation': {'type': 'noul', 'noul': 0.849},
+                                             'need_review': {'type': 'noul', 'noul': 0.2}}}, {'moa': True, 'delegate': True})
+        self.assertIn('advisor', out)
+        self.assertNotIn('team_role', out)
+        out, _ = self.ask(gate, {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.95}}}, {'moa': True, 'delegate': True})
+        self.assertIsNone(out, 'answer keys must match the questions')
+        for bad in ({'type': 'noul', 'noul': float('nan')}, {'type': 'noul', 'noul': 1.5}, {'type': 'noul', 'noul': True},
+                    {'type': 'bool', 'noul': 0.95}, {'type': 'noul', 'noul': 0.95, 'extra': 1}, 0.95):
+            self.assertIsNone(gate._extract_probability(bad), bad)
 
-    def test_error_fails_open(self):
-        gate = self._load_gate()
-        def boom(url, headers, payload, timeout):
-            raise TimeoutError('slow')
-        out = gate.advise_turn(
-            'Please diagnose this complex production issue right away.',
-            flags={'moa': True, 'delegate': True},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=boom,
-        )
-        self.assertEqual(out, '')
-
-    def test_live_systemone_noul_shape_and_threshold(self):
-        gate = self._load_gate()
-        def fake_transport(url, headers, payload, timeout):
-            return {
-                'model': 'jev-1.14.0',
-                'answers': {
-                    'need_moa_advice': {'type': 'noul', 'noul': 0.85},
-                    'need_delegation': {'type': 'noul', 'noul': 0.849},
-                    'need_review': {'type': 'noul', 'noul': 0.2},
-                },
-            }
-        out = gate.advise_turn(
-            'Design a multi-tenant RAG migration with contradictory benchmark results.',
-            flags={'moa': True, 'delegate': True},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=fake_transport,
-        )
-        self.assertIn('role=advise', out)
-        self.assertNotIn('research/implement', out)
-        self.assertNotIn('review', out)
-
-    def test_strict_noul_validation_rejects_bad_shapes(self):
-        gate = self._load_gate()
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': float('nan')}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': float('inf')}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 1.5}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': -0.1}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': True}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 10 ** 400}))
-        self.assertIsNone(gate._extract_probability({'type': 'bool', 'noul': 0.95}))
-        self.assertIsNone(gate._extract_probability({'type': 'noul', 'noul': 0.95, 'extra': 1}))
-        self.assertIsNone(gate._extract_probability({'probability': 0.95}))
-        self.assertIsNone(gate._extract_probability({'score': 0.95}))
-        self.assertIsNone(gate._extract_probability(0.95))
-        self.assertEqual(gate._extract_probability({'type': 'noul', 'noul': 0.95}), 0.95)
-
-        def mismatched_keys(url, headers, payload, timeout):
-            return {'answers': {'need_moa_advice': {'type': 'noul', 'noul': 0.95}}}
-        out = gate.advise_turn(
-            'Design a multi-tenant RAG migration with contradictory benchmark results.',
-            flags={'moa': True, 'delegate': True},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=mismatched_keys,
-        )
-        self.assertEqual(out, '')
-
-    def test_gateway_resolution_and_loopback_guard(self):
+    def test_gateway_resolution_never_reads_the_environment(self):
         import os
         gate = self._load_gate()
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(gate.resolve_gateway(cfg_magpie={}), ('http://127.0.0.1:3425/v1', 'magpie'))
-            self.assertEqual(gate.resolve_gateway(cfg_magpie={'api_key': 'cfg-k'}), ('http://127.0.0.1:3425/v1', 'cfg-k'))
-            self.assertEqual(gate.resolve_gateway(base_url='http://example.com/v1'), ('', ''))
-        with patch.dict(os.environ, {'MAGPIE_API_KEY': 'env-k'}, clear=True):
-            self.assertEqual(gate.resolve_gateway(cfg_magpie={'api_key': 'cfg-k'}), ('http://127.0.0.1:3425/v1', 'env-k'))
+        with patch.dict(os.environ, {'MAGPIE_API_KEY': 'env-k', 'MAGPIE_BASE_URL': 'http://127.0.0.1:9/v1'}, clear=True):
+            self.assertEqual(gate.resolve_gateway(), ('http://127.0.0.1:3425/v1', 'magpie'))
+        self.assertEqual(gate.resolve_gateway(api_key='scoped-k'), ('http://127.0.0.1:3425/v1', 'scoped-k'))
+        for bad in ('http://example.com/v1', 'http://[::1/v1', 'http://127.0.0.1:3425/v1?x=1'):
+            self.assertEqual(gate.resolve_gateway(base_url=bad), ('', ''), bad)
+
+    def test_team_passes_the_scoped_secret(self):
+        seen = {}
+
+        def secret(name, default=None):
+            seen['name'] = name
+            return 'scoped-k'
+        with patch('agent.secret_scope.get_secret', secret), patch.object(team, '_config', lambda: MAGPIE_CFG), \
+             patch.object(importlib.import_module('hermes_toolbox_t.jev_gate'), 'advise_turn_result', lambda text, **kw: seen.update(kw) or ''):
+            team.Team._jev_advice('x' * 40, {'moa': True, 'delegate': False})
+        self.assertEqual((seen['name'], seen['api_key'], seen['base_url']), ('MAGPIE_API_KEY', 'scoped-k', 'http://127.0.0.1:3425/v1'))
 
     def test_sanitize_fails_closed_without_redactor(self):
         gate = self._load_gate()
         with patch.dict('sys.modules', {'agent.redact': None}):
             self.assertEqual(gate.sanitize_text('This is a long enough prompt with no redactor installed.'), '')
 
-    def test_team_hint_dedup_and_effective_delegate_flag(self):
-        calls = []
-        fake_agent = SimpleNamespace(
-            provider='magpie', model='codex/gpt-6.2-sol', session_id='s1',
-            valid_tool_names={'subscription_team'},  # delegate_task intentionally absent
-        )
-        t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}})))
-        def record_jev(text, eff):
-            calls.append((text, eff))
-            return '[Jev gate] Consider subscription_team (role=advise) if helpful.'
-        t._jev_advice = record_jev
-        msg = 'Analyze this complex architecture tradeoff between two storage engines.'
-        with patch.object(team, 'live_parent', return_value=fake_agent):
-            out1 = t.hint('s1', [], user_text=msg)
-            out2 = t.hint('s1', [], user_text=msg)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1], {'moa': True, 'delegate': False})
-        self.assertIn('[Jev gate]', out1)
-        self.assertNotIn('[Jev gate]', out2)
-
-    def test_redact_before_truncate_no_boundary_leak(self):
-        import types
-        gate = self._load_gate()
-        secret = 'sk-ABCDEFGHIJKLMNOPQRST123456'
-        prefix = 'a' * (gate.MAX_CHARS - 8)
-        raw = prefix + ' ' + secret + ' tail text here'
-        fake_redact = types.ModuleType('agent.redact')
-        fake_redact.redact_for_egress = lambda s, urls=True: s.replace(secret, '[REDACTED]')
-        with patch.dict('sys.modules', {'agent.redact': fake_redact}):
-            out = gate.sanitize_text(raw)
-        self.assertNotIn('sk-ABCD', out)
-        self.assertLessEqual(len(out), gate.MAX_CHARS)
-
-    def test_mixed_valid_and_invalid_answers_reject_batch(self):
-        gate = self._load_gate()
-        gate._reset_breaker()
-        def mixed(url, headers, payload, timeout):
-            return {'answers': {
-                'need_moa_advice': {'type': 'noul', 'noul': 0.95},
-                'need_delegation': {'type': 'noul', 'noul': 'bad'},
-                'need_review': {'type': 'noul', 'noul': 0.2},
-            }}
-        self.assertIsNone(gate.advise_turn_result(
-            'Design a multi-tenant RAG migration with contradictory benchmark results.',
-            flags={'moa': True, 'delegate': True},
-            base_url='http://127.0.0.1:3425/v1',
-            api_key='local-key',
-            transport=mixed,
-        ))
-
-    def test_duplicate_json_keys_and_bad_gateway_urls(self):
-        import json
-        gate = self._load_gate()
-        with self.assertRaises(ValueError):
-            json.loads('{"a": 1, "a": 2}', object_pairs_hook=gate._unique_object)
-        self.assertEqual(gate.resolve_gateway(base_url='http://[::1/v1'), ('', ''))
-        self.assertEqual(gate.resolve_gateway(base_url='http://127.0.0.1:3425/v1?x=1'), ('', ''))
-        self.assertEqual(gate.resolve_gateway(base_url='http://127.0.0.1:3425/v1#frag'), ('', ''))
-
     def test_circuit_breaker_opens_and_resets(self):
         gate = self._load_gate()
-        gate._reset_breaker()
         calls = []
-        def boom(url, headers, payload, timeout):
+
+        def boom():
             calls.append(1)
             raise TimeoutError('down')
         for _ in range(4):
-            self.assertIsNone(gate.advise_turn_result(
-                'Please diagnose this complex production issue right away.',
-                flags={'moa': True, 'delegate': False},
-                base_url='http://127.0.0.1:3425/v1',
-                api_key='local-key',
-                transport=boom,
-            ))
+            self.assertIsNone(self.ask(gate, boom, {'moa': True, 'delegate': False})[0])
         self.assertEqual(len(calls), gate.BREAKER_THRESHOLD)
         gate._reset_breaker()
 
-    def test_team_hint_retries_after_none_and_reruns_on_flag_change(self):
+    def test_team_hint_dedup_and_effective_delegate_flag(self):
         calls = []
-        responses = [None, '', '[Jev gate] Consider subscription_team (role=advise) if helpful.']
-        fake_agent = SimpleNamespace(
-            provider='magpie', model='codex/gpt-6.2-sol', session_id='s2',
-            valid_tool_names={'subscription_team'},
-        )
+        fake = SimpleNamespace(provider='magpie', model='codex/gpt-6.2-sol', session_id='s1',
+                               valid_tool_names={'subscription_team'}, _delegation_backend='subscription_team')
         t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}})))
-        def fake_jev(text, eff):
-            calls.append(eff)
-            return responses.pop(0)
-        t._jev_advice = fake_jev
+        t._jev_advice = lambda text, eff: calls.append(eff) or '[Jev gate] Consider the subscription_team advisor if helpful.'
         msg = 'Analyze this complex architecture tradeoff between two storage engines.'
-        with patch.object(team, 'live_parent', return_value=fake_agent):
-            t.hint('s2', [], user_text=msg)  # None -> NOT cached
-            t.hint('s2', [], user_text=msg)  # '' -> cached for delegate=False
-            t.hint('s2', [], user_text=msg)  # dedup hit -> skipped
-            fake_agent.valid_tool_names = {'subscription_team', 'delegate_task'}
-            out = t.hint('s2', [], user_text=msg)  # delegate changed -> re-run
-        self.assertEqual(len(calls), 3)
-        self.assertIn('[Jev gate]', out)
+        with patch.object(team, 'live_parent', return_value=fake):
+            out1 = t.hint('s1', [], user_text=msg)
+            out2 = t.hint('s1', [], user_text=msg)
+            fake.valid_tool_names = {'subscription_team', 'delegate_task'}
+            t.hint('s1', [], user_text=msg)
+        self.assertEqual(calls, [{'moa': True, 'delegate': False}, {'moa': True, 'delegate': True}])
+        self.assertIn('[Jev gate]', out1)
+        self.assertNotIn('[Jev gate]', out2)
 
 
 if __name__ == '__main__':

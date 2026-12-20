@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.5.1'
+const version = '5.6.0'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],
@@ -19,17 +19,21 @@ const L = {
   byDefaultHelp: ['Applies to chats that never set their own switch, including group chats and Kanban workers. Those two need a Hermes restart to get the tool.',
     '用于没有单独设置过开关的对话，包括群聊和看板任务。群聊和看板要重启 Hermes 后才有这个工具。',
     '用於沒有單獨設定過開關的對話，包括群聊和看板任務。群聊和看板要重新啟動 Hermes 後才有這個工具。'],
-  delegateHelp: ['Independent subtasks go to cheaper models; review stays on the main model.', '独立子任务交给更便宜的模型，复核仍用主模型。', '獨立子任務交給更便宜的模型，複核仍用主模型。'],
+  delegateHelp: ['Subtasks the main model marks with a team role go to cheaper models of the same subscription; review stays on the main model.',
+    '主模型标了团队角色的子任务交给同订阅更便宜的模型，复核仍用主模型。', '主模型標了團隊角色的子任務交給同訂閱更便宜的模型，複核仍用主模型。'],
+  needBackend: ['This chat\'s subagents use the {name} backend, so team roles are not offered here. Switch to Subscription team; it applies to new chats and plain subagents keep the default route.',
+    '本对话的子代理用的是 {name} 后端，所以这里没有团队角色。切到「Subscription team」后对新对话生效，不带角色的子代理仍走默认路线。',
+    '本對話的子代理用的是 {name} 後端，所以這裡沒有團隊角色。切到「Subscription team」後對新對話生效，不帶角色的子代理仍走預設路線。'],
+  useBackend: ['Use Subscription team for new chats', '新对话改用 Subscription team', '新對話改用 Subscription team'],
+  noRoute: ['Send a message in this chat to see its team.', '在这个对话发一条消息后显示团队。', '在這個對話發一則訊息後顯示團隊。'],
+  routed: ['route chosen', '已选路线', '已選路線'],
+  backendSet: ['Subscription team is set. New chats get team roles; this chat keeps its current tools.', '已切到 Subscription team。新对话才有团队角色，本对话的工具不变。', '已切到 Subscription team。新對話才有團隊角色，本對話的工具不變。'],
   jev: ['Jev gate', 'Jev 辅助门控', 'Jev 輔助門控'],
   jevHelp: ['Optional fast System One check via Magpie suggesting when to call advisor or delegation.', '可选：经本机 Magpie 的 Jev 快速判断是否建议调用顾问或委派。', '可選：經本機 Magpie 的 Jev 快速判斷是否建議呼叫顧問或委派。'],
   r_advise: ['Advise', '顾问', '顧問'], r_research: ['Research', '检索', '檢索'], r_implement: ['Implement', '执行', '執行'],
-  r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'], r_summary: ['Compression', '压缩', '壓縮'],
+  r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'],
   main: ['main model', '主模型', '主模型'], noModel: ['not in this subscription', '此订阅没有', '此訂閱沒有'],
-  s_loading: ['reading the model list', '正在读取模型目录', '正在讀取模型目錄'],
-  s_official: ['Hermes default', 'Hermes 默认', 'Hermes 預設'],
-  s_unverified: ['account not verified, Hermes default', '账号无法核实，用 Hermes 默认', '帳號無法核實，用 Hermes 預設'],
-  s_quarantined: ['cooling down after error, Hermes default', '出错冷却中，用 Hermes 默认', '出錯冷卻中，用 Hermes 預設'],
-  compWarn: ['Compression check: {status}', '压缩自检：{status}', '壓縮自檢：{status}'],
+  noList: ['Model list: {reason}', '模型目录：{reason}', '模型目錄：{reason}'],
   notEligible: ['This model is not on a subscription route, so there is no team. Use direct Codex or Claude, or Magpie codex/, claude/, agy-cli/, Athena or Themis.',
     '当前模型不走订阅路由，没有可用团队。请用直连 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。',
     '目前模型不走訂閱路由，沒有可用團隊。請用直連 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。'],
@@ -80,13 +84,13 @@ const L = {
   running: ['{n} running, up to {max} at once', '运行中 {n} 个，最多同时 {max} 个', '執行中 {n} 個，最多同時 {max} 個'],
   cache: ['Compression and cache', '压缩与缓存', '壓縮與快取'],
   prepare: ['Summary prepared ahead', '预压缩', '預壓縮'], on: ['on', '开', '開'], offWord: ['off', '关', '關'],
-  compModel: ['Model set in Hermes', 'Hermes 里指定的压缩模型', 'Hermes 裡指定的壓縮模型'], compAuto: ['none, so the team picks one per chat', '未指定，由团队按对话选', '未指定，由團隊按對話選'],
+  compModel: ['Compression model', '压缩模型', '壓縮模型'], compAuto: ['Hermes default (set it under Settings, Models, Auxiliary)', 'Hermes 默认（在 设置 → 模型 → 辅助模型 里指定）', 'Hermes 預設（在 設定 → 模型 → 輔助模型 裡指定）'],
   ttl: ['Prompt cache lifetime', '提示缓存时长', '提示快取時長'],
   staleEngine: ['context.engine still says hermes-toolbox. Toolbox no longer ships an engine; set it to compressor.',
     'context.engine 还写着 hermes-toolbox。Toolbox 已不提供引擎，请改成 compressor。', 'context.engine 還寫著 hermes-toolbox。Toolbox 已不提供引擎，請改成 compressor。'],
   // appearance
   look: ['Appearance', '外观', '外觀'], width: ['Reading width', '阅读宽度', '閱讀寬度'], auto: ['Auto', '自动', '自動'],
-  wrap: ['Wrap long diff lines', '长 diff 行自动换行', '長 diff 行自動換行'], language: ['Language', '语言', '語言'],
+  language: ['Language', '语言', '語言'],
   error: ['Toolbox is not answering. Restart Hermes if you just updated it.', 'Toolbox 没有响应。刚更新过的话请重启 Hermes。', 'Toolbox 沒有回應。剛更新過的話請重新啟動 Hermes。'],
   retry: ['Try again', '重试', '重試'],
 }
@@ -104,7 +108,6 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   let language = ctx.storage.get('language', 'auto')
   const widths = ['640', '768', '960']
   let width = widths.includes(ctx.storage.get('readingWidth', 'default')) ? ctx.storage.get('readingWidth') : 'default'
-  let wrap = ctx.storage.get('wrapDiff', false) === true
   const update = patch => { state = { ...state, ...patch }; listeners.forEach(fn => fn(state)) }
   function useBox() {
     const [value, set] = useState(state)
@@ -151,10 +154,12 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   function Roster({ t, explain = false }) {
     const [{ team, teamError }] = useBox()
     const sid = useValue(host.state.focusedSessionId)
+    const [switched, setSwitched] = useState(false)
     const data = team?.sid === sid ? team : null
     if (!sid) return h('p', { style: { ...quiet, margin: 0 } }, t('noChat'))
     if (!data) return null
-    const route = data.route, ok = !!route?.eligible, roles = ok ? route.roles : {}
+    // No route until this chat's first turn: the switches still work, the roster waits for the route.
+    const route = data.route, ok = route ? !!route.eligible : true, roles = route?.eligible ? route.roles : {}
     const who = role => {
       const r = roles[role]
       if (!r) return '—'
@@ -171,25 +176,32 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       explain && h('span', { style: quiet }, help),
       explain && data.defaults && h('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, ...quiet } }, t('byDefault'),
         h(Switch, { size: 'xs', checked: !!data.defaults[name], 'aria-label': `${label}: ${t('byDefault')}`, onCheckedChange: v => flip(name, v, 'profile') })))
-    const s = data.summary || {}, last = data.activity?.at(-1)
-    const summaryNote = s.state === 'cheap' ? (s.fast ? 'Fast' : '') : s.state ? t('s_' + s.state) : ''
+    const last = data.activity?.at(-1), backend = data.backend
+    const switchBackend = async () => {
+      const r = await call('delegation', { backend: 'subscription_team' }).catch(() => null)
+      if (!r || r.error) update({ teamError: true }); else setSwitched(true)
+    }
+    const when = row => row.routed ? t('routed') : `${(row.ms / 1000).toFixed(1)} ${t('sec')}`
     return h('div', { style: stack(12) },
       h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 } },
         h('strong', { style: { fontSize: 14, fontWeight: 600 } }, t('team')), route?.model && h('span', { style: { ...quiet, overflowWrap: 'anywhere', textAlign: 'end' } }, route.model)),
       explain && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('teamHelp')),
       !ok && route && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('notEligible')),
+      !route && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('noRoute')),
+      route?.eligible && !route.resolved && route.reason && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, fill(t('noList'), { reason: route.reason })),
       ok && h('div', { style: stack(4) }, toggle('moa', t('moa'), t('moaHelp')),
-        h('div', { role: 'list' }, line('advise', data.moa, who('advise')))),
+        route?.eligible && h('div', { role: 'list' }, line('advise', data.moa, who('advise')))),
       ok && h('div', { style: stack(4) }, toggle('delegate', t('delegate'), t('delegateHelp')),
-        h('div', { role: 'list' }, ['research', 'implement', 'analyze'].map(r => line(r, data.delegate, who(r))),
-          line('review', data.delegate, who('review'), roles.review?.model === route.model ? t('main') : ''))),
+        route?.eligible && h('div', { role: 'list' }, ['research', 'implement', 'analyze'].map(r => line(r, data.delegate, who(r))),
+          line('review', data.delegate, who('review'), roles.review?.model === route.model ? t('main') : '')),
+        data.delegate && backend && !backend.ours && (switched
+          ? h('p', { role: 'status', style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('backendSet'))
+          : h('div', { style: stack(8) },
+            h('p', { role: 'status', style: { ...quiet, margin: 0, maxWidth: '65ch' } }, fill(t('needBackend'), { name: backend.session })),
+            h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: switchBackend, style: { justifySelf: 'start' } }, t('useBackend'))))),
       ok && toggle('jev', t('jev'), t('jevHelp')),
-      ok && s.state && h('div', { role: 'list', title: s.reason || undefined }, line('summary', true, s.model || '', summaryNote)),
-      data.compressionHealth && ((data.compressionHealth.seam && data.compressionHealth.seam !== 'ok') || ['bypassed', 'wrong-route', 'error', 'slow'].includes(data.compressionHealth.lastStatus)) &&
-        h('p', { role: 'alert', style: { ...quiet, margin: 0 }, title: data.compressionHealth.reason || data.compressionHealth.lastError || undefined },
-          fill(t('compWarn'), { status: data.compressionHealth.seam !== 'ok' ? data.compressionHealth.seam : data.compressionHealth.lastStatus })),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
-        (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + `${(last.ms / 1000).toFixed(1)} ${t('sec')}`),
+        (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + when(last)),
       explain && data.defaults && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('byDefaultHelp')),
       teamError && h('p', { role: 'alert', style: { ...quiet, margin: 0 } }, t('saveFailed')))
   }
@@ -263,8 +275,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   function Reading() {
     useBox()
     const size = widths.includes(width) ? `:root{--portal-column-conversation:${width}px!important;--composer-width:${width}px!important}` : ''
-    const rules = wrap ? `[data-slot="file-diff-panel"] > span.border-l-2.whitespace-pre,[data-slot="file-diff-panel"] > pre.shiki > code > .line.border-l-2.whitespace-pre{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}` : ''
-    return size || rules ? h('style', null, size + rules) : null
+    return size ? h('style', null, size) : null
   }
   function Panel() {
     const [{ cfg, error }, t] = useBox()
@@ -285,7 +296,6 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       section(t('official'), t('officialHelp'), h(Official, { t })),
       section(t('look'), null,
         pick(t('width'), width, v => { width = v; ctx.storage.set('readingWidth', v); update({}) }, [['default', t('auto')], ...widths.map(v => [v, v + ' px'])]),
-        h(ToggleRow, { wide: true, label: t('wrap'), checked: wrap, onChange: v => { wrap = v; ctx.storage.set('wrapDiff', v); update({}) } }),
         pick(t('language'), language, v => { language = v; ctx.storage.set('language', v); update({}) }, [['auto', t('auto')], ['en', 'English'], ['zh', '简体中文'], ['zh-hant', '繁體中文']])),
       error && h('p', { role: 'alert', style: { ...quiet, margin: 0 } }, t('error')),
       h('p', { style: { ...quiet, margin: 0 } }, 'Hermes Toolbox ' + version + (cfg.version && cfg.version !== version ? `, backend ${cfg.version}` : '')))
