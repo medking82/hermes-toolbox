@@ -10,7 +10,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 GH_REPO=medking82/hermes-toolbox
 BRANCH=feature/toolbox-4.0
-LOCAL_HOMES=("$HOME/.hermes" "$HOME/.hermes/profiles/athena" "$HOME/.hermes/profiles/themis" "$HOME/.hermes/profiles/hestia")
+LOCAL_HOMES=("$HOME/.hermes" "$HOME/.hermes/profiles/athena" "$HOME/.hermes/profiles/themis" "$HOME/.hermes/profiles/hestia" "$HOME/.hermes/profiles/terra")
 MAC_HOST=mac
 MAC_HOMES=('~/.hermes')
 FILES=(__init__.py team.py jev_gate.py plugin.yaml README.md desktop/plugin.js)
