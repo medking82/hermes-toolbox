@@ -1,4 +1,4 @@
-"""Hermes Toolbox. Same-subscription team (team.py), next-prompt suggestions and optional task guidance.
+"""Hermes Toolbox. User-selected and automatic role models, next-prompt suggestions and optional task guidance.
 
 Design rules:
 - Give the main model capabilities and let it decide. Nothing here restricts tools, permissions,
@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-VERSION = '5.6.1'
+VERSION = '5.7.0'
 PRESETS = ('off', 'smart', 'deep')
 DEFAULTS = {'preset': 'off', 'neo': True, 'ai': False}
 STATE_KEY = 'settings_v4'
@@ -51,17 +51,17 @@ HINTS = {
 
 
 def official_config():
-    """Read-only view of the official Hermes settings Toolbox surfaces. Never raises."""
+    """Read the owning profile. An unavailable config is not a set of default values."""
     try:
         from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly() or {}
+        cfg = load_config_readonly()
     except Exception:
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+        return None
+    return cfg if isinstance(cfg, dict) else None
 
 
 def section(cfg, key):
-    value = cfg.get(key)
+    value = cfg.get(key) if isinstance(cfg, dict) else None
     return value if isinstance(value, dict) else {}
 
 
@@ -75,21 +75,29 @@ def slot(value):
 def official_summary(cfg):
     moa, comp, ctx = section(cfg, 'moa'), section(cfg, 'compression'), section(cfg, 'context')
     presets = []
-    for name, preset in (section(moa, 'presets') or {}).items():
+    for name, preset in section(moa, 'presets').items():
         if isinstance(preset, dict):
             refs = preset.get('reference_models')
             presets.append({'name': str(name), 'enabled': preset.get('enabled', True) is not False,
                             'aggregator': slot(preset.get('aggregator')),
-                            'references': [slot(r) for r in refs if slot(r)] if isinstance(refs, list) else []})
+                            'references': [slot(r) for r in refs if isinstance(r, dict) and
+                                           r.get('enabled', True) is not False and slot(r)] if isinstance(refs, list) else []})
     aux = section(section(cfg, 'auxiliary'), 'compression')
+    # Show configuration only. Hermes decides when preparation and caching actually apply.
+    ahead = comp.get('prepare_ahead')
+    if isinstance(ahead, str):
+        ahead = ahead.strip().lower() in ('true', 'yes', 'on', '1')
+    ttl = section(cfg, 'prompt_caching').get('cache_ttl', 'auto')
+    if ttl is None or str(ttl).lower() in ('off', 'false', 'disabled', 'no', 'none'):
+        ttl = 'off'
     return {
         'moa': {'presets': presets, 'default': moa.get('default_preset') or 'default', 'configured': 'moa' in cfg},
         'delegation': {'backend': section(cfg, 'delegation').get('backend') or 'default'},
         'compression': {'engine': ctx.get('engine') or 'compressor',
-                        'prepareAhead': comp.get('prepare_ahead', True) is not False,
-                        'enabled': comp.get('enabled', True) is not False,
+                        'prepareAhead': ahead is None or bool(ahead),
+                        'enabled': str(comp.get('enabled', True)).lower() in ('true', '1', 'yes'),
                         'model': slot(aux) if aux.get('model') else None, 'provider': aux.get('provider') or 'auto'},
-        'cache': {'ttl': section(cfg, 'prompt_caching').get('cache_ttl') or 'auto'},
+        'cache': {'ttl': str(ttl)},
     }
 
 
@@ -123,7 +131,7 @@ def classify(text):
     return kinds
 
 
-def guidance(preset, kinds, routed=False):
+def guidance(preset, kinds, routed=False, history=None):
     if preset == 'off' or not kinds:
         return ''
     lines = [HINTS[k] for k in kinds]
@@ -131,7 +139,12 @@ def guidance(preset, kinds, routed=False):
         lines.append(HINTS['routes'])
     if preset == 'deep':
         lines.append(HINTS['deep'])
-    return '[Toolbox] ' + ' '.join(lines)
+    note = '[Toolbox] ' + ' '.join(lines)
+    # Hermes replays api_content verbatim. Reuse the note until compaction drops it.
+    for row in reversed(history or []):
+        if isinstance(row, dict) and row.get('role') == 'user' and any(note in text for text in team_mod.user_texts(row)):
+            return ''
+    return note
 
 
 # ---------------------------------------------------------------- tool results
@@ -230,7 +243,10 @@ class Toolbox:
                 for r in rows if isinstance(r, dict) and isinstance(r.get('name'), str)]
 
     def official(self, params, *, session_id=None, **_):
-        data = official_summary(self.read_official())
+        cfg = self.read_official()
+        if cfg is None:
+            return {'available': False}
+        data = official_summary(cfg)
         data['delegation']['backends'] = self.backends()
         return {'available': True, **data}
 
@@ -294,8 +310,14 @@ class Toolbox:
               parent_session_id='', **_):
         if not session_id:
             return ''
+        child = bool(parent_session_id)
+        if not child:
+            try:
+                child = bool(self.ctx.in_delegated_child(include_subprocesses=True))
+            except Exception:
+                pass
         collab = ''
-        if self.team is not None and not parent_session_id:
+        if self.team is not None and not child:
             try:
                 self.team.turn_started(session_id)
             except Exception:
@@ -305,12 +327,6 @@ class Toolbox:
             except Exception:
                 collab = ''
         cfg = self.config()
-        child = bool(parent_session_id)
-        if not child:
-            try:
-                child = bool(self.ctx.in_delegated_child(include_subprocesses=True))
-            except Exception:
-                pass
         active = not child and cfg['preset'] != 'off'
         kinds = classify(resolve_message(user_message, conversation_history)) if active else []
         routed = False
@@ -320,7 +336,7 @@ class Toolbox:
         with self.lock:
             self.remember(self.turns, session_id, {'turn': turn_id, 'kinds': kinds, 'nudges': [],
                                                    'failures': 0, 'edits': 0, 'active': active})
-        return '\n\n'.join(p for p in (collab, guidance(cfg['preset'], kinds, routed)) if p)
+        return '\n\n'.join(p for p in (collab, guidance(cfg['preset'], kinds, routed, conversation_history)) if p)
 
     def transform(self, *, tool_name=None, args=None, result=None, session_id=None, turn_id=None, status=None, **_):
         with self.lock:
@@ -377,6 +393,8 @@ class Toolbox:
                 item['result'] = local
                 return local
             prompt = f"User said:\n{item['user']}\n\nAssistant replied (end):\n{item['reply']}"
+            # Multiple viewers can finish the same turn together. Only one starts the optional model call.
+            item['result'] = {'status': 'waiting'}
         started = time.monotonic()
         try:
             answer = self.ctx.llm.complete(task='toolbox_neo', purpose='toolbox_neo', max_tokens=120, timeout=12,

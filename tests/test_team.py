@@ -182,7 +182,9 @@ class Catalogs(unittest.TestCase):
 
 class Surface(unittest.TestCase):
     def setUp(self):
-        self.ctx = SimpleNamespace(state=State(), llm=SimpleNamespace(complete=Mock()))
+        self.grants = {'llm.model_override', 'llm.provider_override'}
+        self.ctx = SimpleNamespace(state=State(), llm=SimpleNamespace(complete=Mock()),
+                                   has_capability=self.grants.__contains__)
         self.team = team.Team(self.ctx)
         self.live = agent()
         for p in (patch.object(team, 'live_parent', lambda sid: self.live if sid == 's1' else None),
@@ -201,8 +203,64 @@ class Surface(unittest.TestCase):
         self.assertIsNone(r['route'], 'no route before the first turn')
         self.assertEqual(self.team.hint('s1'), '', 'switches off -> nothing injected')
 
+    def test_reinstall_pauses_only_advice_and_rechecks_without_resetting_preferences(self):
+        self.control(name='moa', value=True, scope='profile')
+        self.control(name='jev', value=True)
+        self.team.turn_started('s1')
+        join_catalog_threads()
+        self.grants.clear()
+        saved = dict(self.ctx.state)
+        status = self.control()
+        self.assertEqual(status['advisorBlock'], 'both')
+        self.assertTrue(status['moa'])
+        with patch.object(team, 'codex_allowance') as usage, patch.object(self.team, '_jev_advice') as jev:
+            self.assertEqual(self.team.hint('s1', user_text='A hard question about the design'), '')
+            refused = json.loads(self.team.invoke({'question': 'why?'}, session_id='s1'))
+            self.assertIn('permission', refused['error'])
+            self.assertNotIn('allow_', refused['error'])
+            usage.assert_not_called()
+            jev.assert_not_called()
+            self.ctx.llm.complete.assert_not_called()
+        self.assertEqual(self.ctx.state, saved)
+        self.control(name='delegate', value=True)
+        note = self.team.hint('s1')
+        self.assertIn('set team_role', note)
+        self.assertNotIn('call subscription_team', note)
+        self.grants.add('llm.model_override')
+        self.assertEqual(self.control()['advisorBlock'], 'provider')
+        self.grants.add('llm.provider_override')
+        self.assertIsNone(self.control()['advisorBlock'])
+        self.assertIn('call subscription_team', self.team.hint('s1', [{'role': 'user', 'content': note}]))
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='ok', provider='openai-codex', model='gpt-6.3-astra')
+        self.assertEqual(json.loads(self.team.invoke({'question': 'why?'}, session_id='s1'))['guidance'], 'ok')
+
+    def test_magpie_needs_only_the_model_grant_and_an_unreadable_grant_fails_closed(self):
+        self.grants.clear()
+        self.assertEqual(self.control()['advisorBlock'], 'model', 'before the first message only the model is known')
+        self.live = agent(provider='magpie', model='claude/claude-opus-5-5')
+        self.team.turn_started('s1')
+        self.control(name='moa', value=True)
+        self.assertEqual(self.control()['advisorBlock'], 'model')
+        self.grants.add('llm.model_override')
+        self.assertIsNone(self.control()['advisorBlock'])
+        self.assertIn('call subscription_team', self.team.hint('s1'))
+        self.ctx.has_capability = Mock(side_effect=RuntimeError('cannot read profile'))
+        self.assertEqual(self.control()['advisorBlock'], 'check')
+        self.assertEqual(self.team.hint('s1'), '')
+        self.assertIn('error', json.loads(self.team.invoke({'question': 'why?'}, session_id='s1')))
+        self.ctx.llm.complete.assert_not_called()
+
+    def test_hidden_team_does_not_start_requests_and_preview_reads_one_snapshot(self):
+        with patch.object(self.team, 'catalog', return_value=CODEX_CAT) as catalog:
+            self.team.turn_started('s1')
+            self.control(preview=False)
+            catalog.assert_not_called()
+            self.control(preview=True)
+            catalog.assert_called_once_with('openai-codex', wait=False)
+
     def test_turn_learns_route_and_panel_resolves_roles(self):
         self.team.turn_started('s1')
+        self.control(preview=True)
         join_catalog_threads()
         r = self.control()
         self.assertEqual(r['backend'], {'session': 'subscription_team', 'ours': True})
@@ -229,6 +287,7 @@ class Surface(unittest.TestCase):
         def registered(state):
             seen = {}
             ctx = SimpleNamespace(state=state, register_rpc=lambda *a, **k: None, register_tool=lambda **k: seen.update(k),
+                                  register_auxiliary_task=lambda *a, **k: None,
                                   register_delegation_provider=lambda p: seen.update(backend=p.name))
             team.register(ctx)
             return seen['toolset'], tuple(seen['default_platforms']), seen['backend']
@@ -341,11 +400,225 @@ class Backend(unittest.TestCase):
             self.route(team_role='research')
 
 
+class Assignments(unittest.TestCase):
+    def setUp(self):
+        self.ctx = SimpleNamespace(state=State(), profile_name='work', has_capability=lambda cap: False,
+                                   llm=SimpleNamespace(complete=Mock()))
+        self.team = team.Team(self.ctx)
+        self.parent = agent(provider='ollama', model='qwen3:8b')
+        self.backend = team.TeamBackend(self.team)
+        self.slots = {'toolbox_advise': {'provider': 'anthropic', 'model': 'claude-sonnet-5-5'},
+                      'toolbox_research': {'provider': 'ollama', 'model': 'qwen3:4b',
+                                           'base_url': 'http://127.0.0.1:11434/v1', 'api_key': 'hidden'},
+                      'toolbox_implement': {'provider': 'custom:studio', 'model': 'code/medium'},
+                      'toolbox_analyze': {'provider': 'openrouter', 'model': 'vendor/analysis'},
+                      'toolbox_review': {'provider': 'anthropic', 'model': 'claude-opus-5-5'}}
+        for p in (patch.object(team, '_config', lambda: {**MAGPIE_CFG, 'auxiliary': self.slots}),
+                  patch.object(team, 'live_parent', lambda sid: self.parent),
+                  patch('agent.subagent_lifecycle.get_active_subagent_parent', lambda: self.parent),
+                  patch.object(team, 'codex_models', side_effect=AssertionError('unexpected Codex lookup')),
+                  patch.object(team, 'codex_allowance', side_effect=AssertionError('unexpected Codex usage'))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.team.turn_started('s1')
+
+    def confirm(self, role):
+        data = self.team.roles({})
+        return self.team.roles({'role': role, 'revision': data['choices'][role]['revision']})
+
+    def route(self, role, **extra):
+        return self.backend.route_task({'team_role': role, **extra}, {'provider': 'main', 'fallback_providers': ['other']})
+
+    def test_manually_assigned_team_never_fetches_the_main_codex_catalog(self):
+        self.parent.provider = 'openai-codex'
+        self.parent.model = 'gpt-6.2-sol'
+        for role in team.ROLES:
+            self.confirm(role)
+        with patch.object(self.team, 'catalog') as catalog:
+            self.team.turn_started('s1')
+            reply = self.team.control({'preview': True}, session_id='s1')
+            self.assertTrue(reply['route']['resolved'])
+            catalog.assert_not_called()
+
+    def test_picker_is_separate_from_activation_and_can_be_reset(self):
+        panel = self.team.roles({'session_id': 's1'}, session_id='s1')
+        self.assertEqual(panel['profile'], 'work')
+        self.assertCountEqual(panel['choices'], team.ROLES)
+        self.assertNotIn('hidden', json.dumps(panel))
+        self.assertNotIn('127.0.0.1', json.dumps(panel))
+        self.assertEqual(self.team.roles({'role': 'advise', 'revision': panel['choices']['advise']['revision'],
+                                          'expectedProfile': 'other'})['error'], 'changed')
+        self.assertFalse(panel['choices']['advise']['active'])
+        self.assertFalse(self.team.control({}, session_id='s1')['route']['eligible'])
+        self.assertEqual(self.team.roles({'role': 'advise', 'revision': 'stale'})['error'], 'changed')
+        self.assertIn('error', self.team.roles({'role': 'other', 'revision': None}))
+        self.assertTrue(self.confirm('advise')['choices']['advise']['active'])
+        self.assertNotIn('hidden', json.dumps(self.ctx.state))
+        self.assertFalse(self.team.flags('s1')['moa'])
+        self.assertEqual(self.team.hint('s1'), '')
+        self.assertFalse(self.team.roles({'role': 'advise', 'revision': None})['choices']['advise']['active'])
+        self.assertEqual(self.slots['toolbox_advise']['provider'], 'anthropic')
+
+    def test_native_moa_turn_does_not_stack_another_advisor_or_replace_main_preview(self):
+        self.ctx.state.set(team.DEFAULT_KEY, {'moa': True, 'delegate': True, 'jev': True})
+        self.confirm('advise')
+        self.confirm('research')
+        self.parent.provider = 'moa'
+        self.parent.model = 'compare'
+        self.team.turn_started('s1')
+        self.assertEqual(self.team.control({}, session_id='s1')['route']['provider'], 'ollama')
+        hint = self.team.hint('s1')
+        self.assertNotIn('call subscription_team', hint)
+        self.assertIn('set team_role', hint)
+        self.assertIn('MoA', json.loads(self.team.invoke({'question': 'again?'}, session_id='s1'))['error'])
+        self.ctx.llm.complete.assert_not_called()
+        self.parent.provider = 'ollama'
+        self.parent.model = 'qwen3:8b'
+        self.assertIn('call subscription_team', self.team.hint('s1', [{'role': 'user', 'content': hint}]))
+
+    def test_ambiguous_custom_provider_cannot_select_a_host_router(self):
+        self.ctx.state.set(team.DEFAULT_KEY, {'delegate': True})
+        self.confirm('implement')
+        self.assertEqual(self.route('implement')['provider'], 'custom:studio')
+        for name in ('auto', 'main', 'moa', 'codex', 'openai-codex', 'chatgpt', 'chatgpt-codex',
+                     'openai_codex', 'custom', 'local', 'x-ai-oauth', 'nous', 'nousresearch', 'openrouter', 'or'):
+            with self.subTest(provider=name):
+                self.slots['toolbox_implement']['provider'] = 'custom:' + name
+                choice = self.team.roles({})['choices']['implement']
+                self.assertIsNone(choice['revision'])
+                self.assertTrue(choice['paused'])
+                with self.assertRaises(DelegationRouteError):
+                    self.route('implement')
+
+    def test_codex_aliases_cannot_skip_allowance_check(self):
+        for alias in ('codex', 'chatgpt', 'chatgpt-codex', 'openai_codex', 'openai-codex'):
+            self.slots['toolbox_advise']['provider'] = alias
+            self.confirm('advise')
+            with patch.object(self.team, 'allowance', side_effect=team.Unavailable('no allowance')):
+                with self.assertRaisesRegex(team.Unavailable, 'no allowance'):
+                    self.team.advise(self.parent, 'check', '')
+        self.ctx.llm.complete.assert_not_called()
+
+    def test_claude_picker_aliases_use_the_host_anthropic_provider(self):
+        for alias in ['claude', 'claude-code', 'claude-oauth']:
+            self.slots['toolbox_advise']['provider'] = alias
+            self.confirm('advise')
+            self.ctx.llm.complete.return_value = SimpleNamespace(text='ok', provider='anthropic', model='claude-sonnet-5-5')
+            self.assertEqual(self.team.advise(self.parent, 'check', '')['guidance'], 'ok')
+
+    def test_selected_advisor_on_local_main_uses_only_its_owned_slot(self):
+        self.ctx.state.set(team.DEFAULT_KEY, {'moa': True, 'delegate': True})
+        self.assertEqual(self.team.hint('s1'), '')
+        self.confirm('advise')
+        status = self.team.control({}, session_id='s1')
+        self.assertIsNone(status['advisorBlock'])
+        self.assertEqual(status['route']['roles']['advise']['provider'], 'anthropic')
+        self.assertIn('call subscription_team', self.team.hint('s1'))
+        self.assertNotIn('set team_role', self.team.hint('s1'))
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='advice', provider='anthropic', model='claude-sonnet-5-5')
+        answer = self.team.advise(self.parent, 'check sk-abcdefghijklmnopqrstuvwx', '')
+        self.assertEqual(answer['guidance'], 'advice')
+        args = self.ctx.llm.complete.call_args.kwargs
+        self.assertEqual(args['task'], 'toolbox_advise')
+        self.assertFalse({'model', 'provider', 'profile'} & args.keys())
+        self.assertNotIn('sk-abcdefghijklmnopqrstuvwx', json.dumps(args))
+        for provider, model in [('openrouter', 'claude-sonnet-5-5'), ('anthropic', 'claude-sonnet-5-50')]:
+            self.ctx.llm.complete.return_value = SimpleNamespace(text='other', provider=provider, model=model)
+            with self.assertRaises(team.Unavailable):
+                self.team.advise(self.parent, 'check', '')
+        self.slots['toolbox_advise'] = {'provider': 'ollama', 'model': 'qwen3:8b'}
+        self.assertEqual(self.team.hint('s1'), '', 'changed pin must be confirmed')
+        self.confirm('advise')
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='local', provider='ollama', model='qwen3:8b')
+        self.assertEqual(self.team.advise(self.parent, 'check', '')['guidance'], 'local')
+
+    def test_selected_openai_alias_and_dated_snapshots_keep_the_model_check(self):
+        self.slots['toolbox_advise'] = {'provider': 'openai', 'model': 'local-openai'}
+        self.confirm('advise')
+        self.ctx.llm.complete.return_value = SimpleNamespace(text='ok', provider='custom', model='local-openai')
+        self.assertEqual(self.team.advise(self.parent, 'check', '')['advisor'], 'local-openai')
+        for prov, mdl in [('openai', 'local-openai-alternate'), ('other', 'local-openai'), ('', '')]:
+            self.assertFalse(team.matches_selection('openai', 'local-openai', prov, mdl))
+        self.assertTrue(team.matches_selection('anthropic', 'claude-x', 'anthropic', 'claude-x-20260101'))
+        self.assertFalse(team.matches_selection('anthropic', 'claude-x', 'custom', 'claude-x'))
+
+    def test_manual_role_without_confirmed_allowance_does_not_suggest_a_different_route(self):
+        self.ctx.state.set(team.DEFAULT_KEY, {'delegate': True})
+        self.slots['toolbox_review'] = {'provider': team.CODEX, 'model': 'gpt-6.2-sol'}
+        self.confirm('review')
+        with patch.object(self.team, 'allowance', side_effect=team.Unavailable('Codex allowance unknown')):
+            with self.assertRaises(DelegationRouteError) as stopped:
+                self.route('review')
+        self.assertIn('allowance', str(stopped.exception))
+        self.assertNotIn('without team_role', str(stopped.exception))
+
+    def test_paused_and_selected_roles_are_visible_before_a_first_turn(self):
+        self.confirm('advise')
+        self.confirm('analyze')
+        del self.slots['toolbox_advise']
+        preview = self.team.control({}, session_id='new')['route']
+        self.assertTrue(preview['roles']['advise']['paused'])
+        self.assertEqual(preview['roles']['analyze']['provider'], 'openrouter')
+        self.assertTrue(preview['pending'])
+
+    def test_each_child_uses_its_own_confirmed_model_and_no_task_supplied_endpoint(self):
+        self.confirm('research')
+        with self.assertRaises(DelegationRouteError):
+            self.route('research')
+        self.ctx.state.set(team.DEFAULT_KEY, {'delegate': True})
+        note = self.team.hint('s1')
+        self.assertIn('set team_role', note)
+        self.assertIn('research', note)
+        self.assertNotIn('implement', note)
+        self.assertEqual(self.team.hint('s1', [{'role': 'user', 'content': note}]), '')
+        with self.assertRaises(DelegationRouteError):
+            self.route('review')
+        for role in team.WORKER_ROLES:
+            self.confirm(role)
+            route = self.route(role, provider='bad', model='bad', base_url='https://bad.invalid', api_key='bad')
+            slot = self.slots['toolbox_' + role]
+            self.assertEqual((route['provider'], route['model']), (slot['provider'], slot['model']))
+            self.assertEqual(route.get('base_url'), slot.get('base_url'))
+            self.assertEqual(route['fallback_providers'], [])
+            self.assertFalse({'profile', 'api_key'} & route.keys())
+        self.assertEqual(self.backend.route_task({}, {'model': 'original'}), {'model': 'original'})
+
+    def test_changed_or_missing_slot_never_silently_uses_automatic_or_another_provider(self):
+        self.parent = agent(provider='magpie', model='claude/claude-opus-5-5')
+        self.ctx.state.set(team.DEFAULT_KEY, {'delegate': True})
+        self.confirm('research')
+        self.assertEqual(self.route('analyze')['model'], 'claude/claude-sonnet-5-5', 'unassigned roles stay automatic')
+        self.slots['toolbox_research']['base_url'] = 'https://changed.invalid/v1'
+        with self.assertRaises(DelegationRouteError):
+            self.route('research')
+        for bad in [{}, {'provider': 'auto', 'model': 'x'}, {'provider': 'main', 'model': 'x'},
+                    {'provider': 'custom', 'model': 'x'}, {'provider': 'provider', 'model': 'x', 'api_mode': 'bad mode'},
+                    {'provider': 'ollama', 'model': 'x', 'base_url': 'http://u:secret@localhost/v1'},
+                    {'provider': 'ollama', 'model': 'x', 'base_url': 'https://example.org/?key=secret'}]:
+            self.slots['toolbox_research'] = bad
+            choice = self.team.roles({})['choices']['research']
+            self.assertTrue(choice['paused'])
+            self.assertFalse(choice.get('revision'))
+            with self.assertRaises(DelegationRouteError):
+                self.route('research')
+        self.team.roles({'role': 'research', 'revision': None})
+        self.assertEqual(self.route('research')['model'], 'claude/claude-haiku-5-5')
+
+
 class Contract(unittest.TestCase):
     """What catalog rules 9 and 11 forbid stays out of the source."""
 
+    def test_desktop_discloses_only_the_two_advisor_permissions(self):
+        import hermes_yaml
+        from hermes_cli.plugin_capabilities import capability_disclosure
+
+        manifest = hermes_yaml.safe_load((ROOT / 'plugin.yaml').read_text())
+        review = capability_disclosure(manifest)
+        self.assertCountEqual(review['declared'], ['llm.model_override', 'llm.provider_override'])
+        self.assertEqual(manifest['requires_auth'], ['openai-codex'])
+
     def test_no_credentials_no_core_override_no_env(self):
-        for name in ('team.py', 'jev_gate.py', '__init__.py'):
+        for name in ('team.py', 'role_models.py', 'jev_gate.py', '__init__.py'):
             code = re.sub(r'"""(?:.|\n)*?"""|#[^\n]*', '', (ROOT / name).read_text())
             for banned in ('.api_key', 'load_pool', 'credentials_cfg', 'ContextCompressor', 'context_compressor',
                            'os.environ', 'getenv', 'auth.json', '_inherit_parent_endpoint', 'codex_headers'):
@@ -378,6 +651,15 @@ class JevGateTests(unittest.TestCase):
         self.assertEqual((seen['url'], seen['model'], seen['questions'], seen['auth']),
                          ('http://127.0.0.1:3425/v1/systemone', 'typesafe/jev-preview', ['need_moa_advice'], 'Bearer local-key'))
         self.assertIn('subscription_team advisor', out)
+
+    def test_gate_cannot_suggest_a_role_that_is_unavailable(self):
+        gate = self._load_gate()
+        for allowed, expected in [('analyze', 'need_delegation'), ('review', 'need_review')]:
+            flags = {'delegate': True, **{r: r == allowed for r in team.WORKER_ROLES}}
+            out, seen = self.ask(gate, {'answers': {expected: {'type': 'noul', 'noul': 0.98}}}, flags)
+            self.assertEqual(seen['questions'], [expected])
+            self.assertIn(allowed, out)
+            self.assertNotIn('implement', out)
 
     def test_threshold_and_strict_shapes(self):
         gate = self._load_gate()
@@ -447,7 +729,8 @@ class JevGateTests(unittest.TestCase):
         calls = []
         fake = SimpleNamespace(provider='magpie', model='codex/gpt-6.2-sol', session_id='s1',
                                valid_tool_names={'subscription_team'}, _delegation_backend='subscription_team')
-        t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}})))
+        t = team.Team(SimpleNamespace(state=State({'team_default': {'moa': True, 'delegate': True, 'jev': True}}),
+                                      has_capability=lambda cap: cap == 'llm.model_override'))
         t._jev_advice = lambda text, eff: calls.append(eff) or '[Jev gate] Consider the subscription_team advisor if helpful.'
         msg = 'Analyze this complex architecture tradeoff between two storage engines.'
         with patch.object(team, 'live_parent', return_value=fake):

@@ -1,7 +1,7 @@
 """Optional Jev (System One) advisory gate for hermes-toolbox.
 
-Calls the local Magpie /v1/systemone endpoint with calibrated noul questions to
-suggest MoA advice or delegation ONLY when probability meets the threshold.
+Ask Jev Preview through local Magpie or the user's TypeSafe account whether
+to suggest single-model advice or delegation. Use only above the configured threshold.
 Strictly fail-open: never blocks, retries, or raises into the user turn.
 """
 from __future__ import annotations
@@ -43,18 +43,18 @@ _QUESTIONS = {
     'need_moa_advice': (
         'noul',
         'Does this request involve a hard architecture tradeoff, genuinely contradictory '
-        'evidence, or a persistent debugging blocker where a second opinion from a stronger '
+        'evidence, or a persistent debugging blocker where a second opinion from an '
         'advisor model would materially help?',
     ),
     'need_delegation': (
         'noul',
         'Does this request naturally decompose into independent lookups, research, or '
-        'disjoint edits suitable for delegating to cheaper subagents?',
+        'disjoint edits suitable for delegating to subagents?',
     ),
     'need_review': (
         'noul',
         'Is this a high-risk or multi-file change that warrants an independent acceptance '
-        'review on the main model before declaring it done?',
+        'review before declaring it done?',
     ),
 }
 
@@ -204,8 +204,9 @@ def advise_turn_result(
     if timeout is None:
         timeout = DIRECT_TIMEOUT if source == 'typesafe' else DEFAULT_TIMEOUT
     want_moa = bool(flags.get('moa'))
-    want_del = bool(flags.get('delegate'))
-    if not want_moa and not want_del:
+    workers = [role for role in ('research', 'implement', 'analyze') if flags.get('delegate') and flags.get(role, True)]
+    review = flags.get('delegate') and flags.get('review', True)
+    if not (want_moa or workers or review):
         return ''
     raw = str(user_text or '').strip()
     if len(raw) < MIN_CHARS:
@@ -218,8 +219,8 @@ def advise_turn_result(
     if want_moa:
         qtype, instr = _QUESTIONS['need_moa_advice']
         questions['need_moa_advice'] = {'type': qtype, 'instructions': instr}
-    if want_del:
-        for qname in ('need_delegation', 'need_review'):
+    for qname, enabled in (('need_delegation', workers), ('need_review', review)):
+        if enabled:
             qtype, instr = _QUESTIONS[qname]
             questions[qname] = {'type': qtype, 'instructions': instr}
 
@@ -250,11 +251,10 @@ def advise_turn_result(
     suggestions: list[str] = []
     if want_moa and probs['need_moa_advice'] >= threshold:
         suggestions.append('the subscription_team advisor')
-    if want_del:
-        if probs['need_delegation'] >= threshold:
-            suggestions.append('delegate_task with team_role research or implement')
-        if probs['need_review'] >= threshold:
-            suggestions.append('team_role review')
+    if workers and probs['need_delegation'] >= threshold:
+        suggestions.append('delegate_task with team_role ' + ' or '.join(workers))
+    if review and probs['need_review'] >= threshold:
+        suggestions.append('team_role review')
 
     if not suggestions:
         return ''

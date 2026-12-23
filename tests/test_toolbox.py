@@ -76,7 +76,9 @@ class Toolbox4(unittest.TestCase):
 
     # registration / settings ------------------------------------------------
     def test_registers_only_needed_surface(self):
-        self.assertEqual(set(self.ctx.rpc), {'settings', 'status', 'predict', 'official', 'delegation', 'team'})
+        self.assertEqual(set(self.ctx.rpc), {'settings', 'status', 'predict', 'official', 'delegation', 'team', 'roles'})
+        self.assertCountEqual(self.ctx.aux, ['toolbox_neo', 'toolbox_advise', 'toolbox_research',
+                                             'toolbox_implement', 'toolbox_analyze', 'toolbox_review'])
         self.assertEqual(set(self.ctx.tools), {'subscription_team'})
         self.assertEqual(set(self.ctx.hooks), {'pre_llm_call', 'transform_tool_result', 'post_llm_call'})
         self.assertEqual(self.ctx.delegation.name, 'subscription_team')
@@ -247,6 +249,23 @@ class Toolbox4(unittest.TestCase):
         r = self.ctx.rpc['official']({}, session_id='s')
         self.assertEqual((r['moa']['presets'], r['compression']['engine'], r['compression']['model']), ([], 'compressor', None))
 
+    def test_unavailable_and_disabled_settings_are_not_host_defaults(self):
+        self.box().read_official = lambda: None
+        self.assertFalse(self.ctx.rpc['official']({})['available'])
+        for off in [None, False, 'off', 'disabled']:
+            info = tb.official_summary({'compression': {'enabled': 'no', 'prepare_ahead': 'false'},
+                                        'auxiliary': {'compression': {'provider': 'ollama'}},
+                                        'prompt_caching': {'cache_ttl': off}})
+            self.assertEqual(info['cache']['ttl'], 'off')
+            self.assertFalse(info['compression']['prepareAhead'])
+            self.assertFalse(info['compression']['enabled'])
+            self.assertEqual(info['compression']['provider'], 'ollama')
+        self.assertEqual(tb.official_summary({})['cache']['ttl'], 'auto')
+        self.assertTrue(tb.official_summary({'compression': {'prepare_ahead': 'on'}})['compression']['prepareAhead'])
+        refs = [{'provider': 'test', 'model': 'one'}, {'provider': 'test', 'model': 'two', 'enabled': False}]
+        info = tb.official_summary({'moa': {'presets': {'default': {'reference_models': refs}}}})
+        self.assertEqual(info['moa']['presets'][0]['references'], ['test:one'])
+
     def test_delegation_switch_is_next_session_only(self):
         self.assertEqual(self.ctx.rpc['delegation']({'backend': 'broken'}, session_id='s')['error'], 'invalid')
         self.assertEqual(self.ctx.rpc['delegation']({'backend': 'nope'}, session_id='s')['error'], 'invalid')
@@ -266,6 +285,30 @@ class Toolbox4(unittest.TestCase):
         texts = {self.send('给设置页实现一个导出功能', sid=f's{i}', turn=f't{i}') for i in range(5)}
         self.assertEqual(len(texts), 1)
         self.assertNotRegex(texts.pop(), r'\d{4}-\d{2}-\d{2}|[0-9a-f]{12,}')
+
+    def test_guidance_reuses_replayed_notes_until_the_original_leaves_context(self):
+        msg = '修复登录报错'
+        note = self.send(msg)
+        history = [{'role': 'user', 'content': msg, 'api_content': msg + '\n\n' + note}]
+        saved = json.dumps(history)
+        for _ in range(12):
+            self.assertEqual(self.send(msg, conversation_history=history), '')
+        self.assertEqual(json.dumps(history), saved)
+        self.assertIn(tb.HINTS['risk'], self.send('部署到生产环境', conversation_history=history))
+        self.assertEqual(self.send(msg, conversation_history=[{'role': 'user', 'content': 'summary'}]), note)
+        self.assertEqual(self.send(msg, conversation_history=[{'role': 'assistant', 'content': note}]), note)
+        self.assertEqual(self.send(msg, conversation_history=[{'role': 'user', 'content': [{'type': 'text', 'text': note}]}]), '')
+
+    def test_ai_suggestion_reserves_one_call_per_reply_when_two_views_read(self):
+        self.set('ai', True)
+        self.end(session_id='s', assistant_response='I fixed it. Try now.', user_message='fix this')
+        predict = lambda: self.ctx.rpc['predict']({}, session_id='s')
+        def run(**kwargs):
+            self.assertEqual(predict()['status'], 'waiting')
+            return SimpleNamespace(text='Run the tests', model='local')
+        self.ctx.llm.complete.side_effect = run
+        self.assertEqual(predict()['status'], 'ai')
+        self.ctx.llm.complete.assert_called_once()
 
 
 if __name__ == '__main__':

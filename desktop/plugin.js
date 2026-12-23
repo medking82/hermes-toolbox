@@ -3,24 +3,48 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 const { host, COMPOSER_AREAS, ToggleRow, Switch, SegmentedControl, StatusDot, useValue, useI18n, Button, Popover, PopoverTrigger, PopoverContent } = sdk
 
 const id = 'hermes-toolbox'
-const version = '5.6.1'
+const version = '5.7.0'
 const locales = ['en', 'zh', 'zh-hant']
 const L = {
   title: ['Toolbox', '工具箱', '工具箱'], titleOn: [' (team on)', '（团队已开）', '（團隊已開）'],
   // team
   team: ['Team for this chat', '本对话的团队', '本對話的團隊'],
-  teamHelp: ['Models from your own subscription that the main model may call. Nothing is added to the chat while both are off, and no other account or paid API is ever used.',
-    '主模型可以调用的同订阅模型。两个开关都关着时不往对话加任何内容；不换账号，不走付费 API。',
-    '主模型可以呼叫的同訂閱模型。兩個開關都關著時不往對話加任何內容；不換帳號，不走付費 API。'],
-  moa: ['Advisor', 'MoA 顾问', 'MoA 顧問'],
-  moaHelp: ['A second opinion from the tier above when the main model is stuck.', '主模型卡住时，向上一级模型要第二意见。', '主模型卡住時，向上一級模型要第二意見。'],
+  roleModels: ['Role models', '角色模型', '角色模型'],
+  roleHelp: ['Choose a provider and model in Hermes. Check the agent name, then return here and click Use selection. The choice applies to this agent’s chats where the role is enabled.',
+    '在 Hermes 中核对智能体，选择服务商和模型，再回到这里点「使用所选」。选择对这个智能体开启相应功能的对话生效。',
+    '在 Hermes 中核對智慧體，選擇服務商和模型，再回到這裡點「使用所選」。選擇會套用至這個智慧體開啟對應功能的對話。'],
+  roleRisk: ['Providers receive the question or subtask and may charge you. If the advisor is unavailable, Hermes may retry on a fallback or the main model. Even a local advisor can send content to the cloud this way.',
+    '服务商会收到问题或子任务，可能收费。顾问不可用时，Hermes 可能重试主模型或备用模型。本地顾问的内容也可能因此发往云端。',
+    '服務商會收到問題或子任務，可能收費。顧問無法使用時，Hermes 可能重試主模型或備用模型。本機顧問的內容也可能因此送往雲端。'],
+  pick: ['Choose model', '选择模型', '選擇模型'],
+  applyPick: ['Use selection', '使用所选', '使用所選'],
+  resetPick: ['Restore auto', '恢复自动', '恢復自動'],
+  refreshPicks: ['Refresh role models', '刷新角色模型', '重新整理角色模型'],
+  pendingPick: ['Selected in Hermes', 'Hermes 已选', 'Hermes 已選'],
+  activePick: ['In use', '使用中', '使用中'],
+  pausedPick: ['Paused · confirm a model or restore auto', '已暂停，请确认模型或恢复自动', '已暫停，請確認模型或恢復自動'],
+  stalePick: ['Selection changed. Refresh and confirm the new model.', '选择已变化，请刷新后确认新模型。', '選擇已變更，請重新整理後確認新模型。'],
+  noPick: ['No model selected', '尚未指定模型', '尚未指定模型'],
+  blocked_model: ['Automatic advice needs permission to select a model.', '自动顾问缺少选择模型的权限。', '自動顧問缺少選擇模型的權限。'],
+  blocked_provider: ['Automatic advice needs permission to specify the Codex provider.', '自动顾问缺少指定 Codex 服务商的权限。', '自動顧問缺少指定 Codex 服務商的權限。'],
+  blocked_both: ['Automatic advice needs permission to select a model and provider.', '自动顾问缺少选择模型和服务商的权限。', '自動顧問缺少選擇模型和服務商的權限。'],
+  blocked_check: ['Could not read advisor permissions.', '无法读取顾问权限。', '無法讀取顧問權限。'],
+  grantHelp: ['Choose an advisor in Role models, or run this in the Hermes terminal to review permissions.', '可以在「角色模型」指定顾问，或在运行 Hermes 的终端执行下方命令，查看并决定是否授权。', '可以在「角色模型」指定顧問，或在執行 Hermes 的終端執行下方指令，查看並決定是否授權。'],
+  recheck: ['Check again', '重新检查', '重新檢查'],
+  checkFailed: ['Check failed. Check the Hermes connection.', '检查失败，请确认 Hermes 已连接。', '檢查失敗，請確認 Hermes 已連線。'],
+  teamHelp: ['Choose role models below or let Toolbox select automatically on supported subscriptions. Both switches start off. Calls can use quota or incur charges.',
+    '可以在下方为各角色指定模型，或让 Toolbox 按支持的订阅自动选择。新安装时，顾问和委派默认关闭。调用可能消耗额度或产生费用。',
+    '可以在下方為各角色指定模型，或讓 Toolbox 按支援的訂閱自動選擇。新安裝時，顧問和委派預設關閉。呼叫可能消耗額度或產生費用。'],
+  // Keep the old switch key so existing chat preferences survive the rename.
+  moa: ['Single-model advisor', '单模型顾问', '單模型顧問'],
+  moaHelp: ['The main model can ask one advisor. During native MoA, this advisor pauses.',
+    '主模型可向一位顾问征求意见。使用 Hermes 官方 MoA 时，这个顾问暂停。', '主模型可向一位顧問徵求意見。使用 Hermes 官方 MoA 時，這個顧問暫停。'],
   delegate: ['Delegation', '智能委派', '智慧委派'],
   byDefault: ['On by default for this agent', '此智能体默认开启', '此智慧體預設開啟'],
   byDefaultHelp: ['Applies to chats that never set their own switch, including group chats and Kanban workers. Those two need a Hermes restart to get the tool.',
     '用于没有单独设置过开关的对话，包括群聊和看板任务。群聊和看板要重启 Hermes 后才有这个工具。',
     '用於沒有單獨設定過開關的對話，包括群聊和看板任務。群聊和看板要重新啟動 Hermes 後才有這個工具。'],
-  delegateHelp: ['Subtasks the main model marks with a team role go to cheaper models of the same subscription; review stays on the main model.',
-    '主模型标了团队角色的子任务交给同订阅更便宜的模型，复核仍用主模型。', '主模型標了團隊角色的子任務交給同訂閱更便宜的模型，複核仍用主模型。'],
+  delegateHelp: ['Subtasks marked with a team role use its selected or automatic model.', '带有角色的子任务会使用该角色指定或自动选择的模型。', '帶有角色的子任務會使用該角色指定或自動選擇的模型。'],
   needBackend: ['This chat\'s subagents use the {name} backend, so team roles are not offered here. Switch to Subscription team; it applies to new chats and plain subagents keep the default route.',
     '本对话的子代理用的是 {name} 后端，所以这里没有团队角色。切到「Subscription team」后对新对话生效，不带角色的子代理仍走默认路线。',
     '本對話的子代理用的是 {name} 後端，所以這裡沒有團隊角色。切到「Subscription team」後對新對話生效，不帶角色的子代理仍走預設路線。'],
@@ -37,9 +61,9 @@ const L = {
   r_analyze: ['Analyze', '分析', '分析'], r_review: ['Review', '复核', '複核'],
   main: ['main model', '主模型', '主模型'], noModel: ['not in this subscription', '此订阅没有', '此訂閱沒有'],
   noList: ['Model list: {reason}', '模型目录：{reason}', '模型目錄：{reason}'],
-  notEligible: ['This model is not on a subscription route, so there is no team. Use direct Codex or Claude, or Magpie codex/, claude/, agy-cli/, Athena or Themis.',
-    '当前模型不走订阅路由，没有可用团队。请用直连 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。',
-    '目前模型不走訂閱路由，沒有可用團隊。請用直連 Codex、Claude，或 Magpie 的 codex/、claude/、agy-cli/、Athena、Themis。'],
+  notEligible: ['No automatic team for this model. Select individual models in Toolbox settings → Role models. No Codex sign-in is needed for other providers.',
+    '当前模型不支持自动分工。可在「工具箱 → 全部设置 → 角色模型」逐个指定模型。使用其他服务商无需登录 Codex。',
+    '目前模型不支援自動分工。可在「工具箱 → 全部設定 → 角色模型」逐一指定模型。使用其他服務商無需登入 Codex。'],
   noChat: ['Open a chat to set its team.', '打开一个对话后在这里设置它的团队。', '開啟一個對話後在這裡設定它的團隊。'],
   last: ['Last call', '上次调用', '上次呼叫'], failed: ['failed', '失败', '失敗'], sec: ['s', '秒', '秒'],
   saveFailed: ['Could not save. Try again.', '没保存上，请再试一次。', '沒儲存上，請再試一次。'],
@@ -75,20 +99,35 @@ const L = {
   n_tested: ['tests ran after the edit', '改后已跑测试', '改後已跑測試'],
   // Hermes built-ins
   official: ['Built into Hermes', 'Hermes 自带的功能', 'Hermes 內建的功能'],
-  officialHelp: ['Separate from the team above. Shown here so both are in one place.', '和上面的团队无关，放在这里方便一起看。', '和上面的團隊無關，放在這裡方便一起看。'],
+  officialHelp: ['Hermes runs MoA, delegation and compression. These links open the settings for the selected agent.',
+    'MoA、委派和压缩由 Hermes 执行。打开设置后请核对当前智能体。', 'MoA、委派和壓縮由 Hermes 執行。開啟設定後請核對目前的智慧體。'],
+  officialError: ['Could not read Hermes settings.', '无法读取 Hermes 设置。', '無法讀取 Hermes 設定。'],
+  reloadOfficial: ['Reload Hermes settings', '重新读取 Hermes 设置', '重新讀取 Hermes 設定'],
   slashMoa: ['/moa preset', '/moa 预设', '/moa 預設'],
   slashMoaLine: ['{name}: {agg} answers, with {n} reference models', '{name}：由 {agg} 作答，{n} 个参考模型', '{name}：由 {agg} 作答，{n} 個參考模型'],
-  slashMoaHelp: ['For one turn the preset answers instead of your model, then your model is restored.', '只管一轮：这一轮改由预设里的模型作答，结束后切回你的模型。', '只管一輪：這一輪改由預設裡的模型作答，結束後切回你的模型。'],
-  slashMoaNone: ['No preset yet. Add one in Settings, Model, Mixture of Agents.', '还没有预设。到 设置 → 模型 → Mixture of Agents 添加。', '還沒有預設。到 設定 → 模型 → Mixture of Agents 新增。'],
+  slashMoaHelp: ['Hermes sends this turn to the preset’s models and then restores your model. Each call can cost money.',
+    'Hermes 会把这一轮发给预设中的多个模型，结束后恢复原模型。各次调用都可能收费。',
+    'Hermes 會把這一輪送給預設中的多個模型，結束後恢復原模型。每次呼叫都可能收費。'],
+  configureMoa: ['Configure MoA', '配置 MoA', '設定 MoA'],
+  configureDelegation: ['Delegation settings', '委派设置', '委派設定'],
+  configureContext: ['Context settings', '上下文设置', '上下文設定'],
+  configureComp: ['Choose compression model', '选择压缩模型', '選擇壓縮模型'],
   moaOnce: ['Put /moa in the draft', '在草稿前加 /moa', '在草稿前加 /moa'],
-  backend: ['Model for plain subagents', '普通子代理用的模型', '一般子代理用的模型'],
-  backendHelp: ['Only for subagents the main model starts itself with delegate_task. Applies to new chats, so this chat keeps its prompt cache.',
-    '只影响主模型直接用 delegate_task 开的子代理。新对话生效，当前对话的提示缓存不受影响。', '只影響主模型直接用 delegate_task 開的子代理。新對話生效，目前對話的提示快取不受影響。'],
+  backend: ['Delegation backend', '委派后端', '委派後端'],
+  backendHelp: ['Hermes uses this backend for delegate_task in new chats. This chat keeps its tools.',
+    'Hermes 在新对话中通过这个后端执行 delegate_task。当前对话的工具保持不变。',
+    'Hermes 在新對話中透過這個後端執行 delegate_task。目前對話的工具保持不變。'],
   running: ['{n} running, up to {max} at once', '运行中 {n} 个，最多同时 {max} 个', '執行中 {n} 個，最多同時 {max} 個'],
   cache: ['Compression and cache', '压缩与缓存', '壓縮與快取'],
-  prepare: ['Summary prepared ahead', '预压缩', '預壓縮'], on: ['on', '开', '開'], offWord: ['off', '关', '關'],
-  compModel: ['Compression model', '压缩模型', '壓縮模型'], compAuto: ['Hermes default (set it under Settings, Models, Auxiliary)', 'Hermes 默认（在 设置 → 模型 → 辅助模型 里指定）', 'Hermes 預設（在 設定 → 模型 → 輔助模型 裡指定）'],
-  ttl: ['Prompt cache lifetime', '提示缓存时长', '提示快取時長'],
+  engine: ['Context engine', '上下文引擎', '上下文引擎'],
+  compEnabled: ['Compression setting', '压缩配置', '壓縮設定'],
+  prepare: ['Prepare ahead setting', '预压缩配置', '預壓縮設定'],
+  on: ['on', '开', '開'], offWord: ['off', '关', '關'],
+  compModel: ['Compression model', '压缩模型', '壓縮模型'], compAuto: ['Hermes default', 'Hermes 默认', 'Hermes 預設'],
+  ttl: ['Prompt cache policy', '缓存策略', '快取策略'],
+  hitRate: ['Session cache hit rate', '会话缓存命中率', '工作階段快取命中率'],
+  compCount: ['Compressions this run', '本次运行已压缩', '本次執行已壓縮'],
+  unreported: ['Not reported', '未上报', '未回報'],
   staleEngine: ['context.engine still says hermes-toolbox. Toolbox no longer ships an engine; set it to compressor.',
     'context.engine 还写着 hermes-toolbox。Toolbox 已不提供引擎，请改成 compressor。', 'context.engine 還寫著 hermes-toolbox。Toolbox 已不提供引擎，請改成 compressor。'],
   // appearance
@@ -98,11 +137,39 @@ const L = {
   retry: ['Try again', '重试', '重試'],
 }
 // One spacing scale (4 / 8 / 12 / 24) and two text sizes; colours come from the host theme only.
+const workers = ['research', 'implement', 'analyze', 'review']
+const safeProfile = name => typeof name === 'string' && name !== 'custom' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) ? name : ''
+const automatic = route => !route || route.pending || (route.automatic ?? route.eligible)
+const usable = (route, name) => {
+  const role = route?.roles?.[name]
+  return !role?.paused && (automatic(route) || !!role?.provider)
+}
 const stack = gap => ({ display: 'grid', gap, minWidth: 0 })
 const quiet = { color: 'var(--ui-text-secondary)', fontSize: 12, lineHeight: 1.5 }
 const heading = { fontSize: 13, fontWeight: 600, lineHeight: 1.4 }
 const field = { background: 'var(--ui-bg-elevated)', color: 'inherit', border: '1px solid var(--ui-stroke-secondary)', borderRadius: 8, padding: '6px 10px', font: 'inherit' }
-const call = (method, params = {}) => host.request(`plugin.${id}.${method}`, { session_id: host.state.focusedSessionId.get() || '', ...params }, method === 'predict' ? 20000 : 8000)
+// A single window can serve two identically named profiles. A draft may have no session id at all.
+const ownerKey = owner => JSON.stringify([owner?.connectionId, owner?.profile])
+const focusKey = () => ownerKey(host.state.focusedSessionOwner.get())
+function openSettings(target, key) {
+  const owner = host.state.focusedSessionOwner.get()
+  if (!owner?.connectionId || !owner.profile || ownerKey(owner) !== key) return
+  const query = new URLSearchParams({ agentProfile: owner.profile, connection: owner.connectionId })
+  host.navigate('/settings?tab=' + target + '&' + query)
+}
+async function request(method, params, timeout) {
+  const owner = host.state.focusedSessionOwner.get()
+  if (!owner?.connectionId || !owner.profile) throw new Error('No focused agent')
+  if (owner.connectionId === host.state.connectionId.get() && owner.profile === host.state.gatewayProfile.get()) {
+    return host.request(method, params, timeout)
+  }
+  const matches = (await host.profileRoutes(owner.connectionId)).filter(r => ownerKey(r) === ownerKey(owner))
+  if (matches.length !== 1 || focusKey() !== ownerKey(owner)) throw new Error('Agent route changed')
+  const route = matches[0]
+  if (params.expectedProfile && params.expectedProfile !== route.targetProfile) throw new Error('Agent changed')
+  return host.requestProfile(route, method, { ...params, profile: route.targetProfile }, timeout)
+}
+const call = (method, params = {}) => request(`plugin.${id}.${method}`, { session_id: host.state.focusedSessionId.get() || '', ...params }, method === 'predict' ? 20000 : 8000)
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, k) => values[k] ?? '')
 
 export default { id, name: 'Hermes Toolbox', version, register(ctx) {
@@ -122,50 +189,74 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   }
   async function load() {
     if (host.state.gateway.get() !== 'open') return
-    try { const cfg = await call('settings'); if (!disposed) update({ cfg: cfg?.available ? cfg : null, error: !cfg?.available }) }
-    catch { if (!disposed) update({ error: true }) }
+    const key = focusKey()
+    try {
+      const cfg = await call('settings')
+      if (!disposed && focusKey() === key) update({ cfg: cfg?.available ? cfg : null, error: !cfg?.available })
+    } catch { if (!disposed && focusKey() === key) update({ error: true }) }
   }
   async function save(name, value) {
+    const key = focusKey()
     try {
       const cfg = await call('settings', { name, value })
-      if (!disposed) update({ cfg: cfg?.available ? cfg : state.cfg, error: !!cfg?.error || !cfg?.available, ...(name === 'neo' && !value ? { proposal: null } : {}) })
-    } catch { update({ error: true }) }
+      if (!disposed && focusKey() === key) update({ cfg: cfg?.available ? cfg : state.cfg, error: !!cfg?.error || !cfg?.available, ...(name === 'neo' && !value ? { proposal: null } : {}) })
+    } catch { if (focusKey() === key) update({ error: true }) }
   }
   // The team of the focused chat. Old data stays on screen while a refresh is in flight.
-  async function loadTeam() {
+  let visibleRosters = 0, teamRead = 0
+  async function loadTeam(manual = false) {
     const sid = host.state.focusedSessionId.get()
-    if (!sid || host.state.gateway.get() !== 'open') return
+    if (!sid) return
+    const key = focusKey()
+    const read = ++teamRead
+    const current = () => !disposed && read === teamRead && focusKey() === key && host.state.focusedSessionId.get() === sid
     try {
-      const r = await call('team')
-      if (!disposed && host.state.focusedSessionId.get() === sid && r?.available) update({ team: { sid, ...r }, teamError: false })
-    } catch {}
+      if (host.state.gateway.get() !== 'open') throw new Error('offline')
+      const r = await call('team', { preview: visibleRosters > 0 || manual })
+      if (!r?.available) throw new Error('unavailable')
+      if (current()) update({ team: { sid, key, ...r }, teamError: false, checkFailed: false })
+    } catch { if (manual && current()) update({ checkFailed: true }) }
   }
   async function flip(name, value, scope = 'chat') {
     const before = state.team
-    if (!before) return
+    if (!before || before.key !== focusKey() || before.sid !== host.state.focusedSessionId.get()) return
+    ++teamRead
     const next = scope === 'profile' ? { defaults: { ...before.defaults, [name]: value } } : { [name]: value }
     update({ team: { ...before, ...next }, teamError: false })  // answer the tap at once, then confirm
-    const mine = () => state.team?.sid === before.sid
+    const mine = () => state.team?.sid === before.sid && before.key === focusKey()
     try {
       const r = await call('team', scope === 'profile' ? { name, value, scope } : { name, value })
       if (!r?.available || r.error) throw new Error('refused')
-      if (mine()) update({ team: { sid: before.sid, ...r } })
+      if (mine()) update({ team: { sid: before.sid, key: before.key, ...r } })
     } catch { if (mine()) update({ team: before, teamError: true }) }
   }
 
   // ---------------------------------------------------------------- team
   function Roster({ t, explain = false }) {
-    const [{ team, teamError }] = useBox()
+    const [{ team, teamError, checkFailed }] = useBox()
     const sid = useValue(host.state.focusedSessionId)
     const [switched, setSwitched] = useState(false)
-    const data = team?.sid === sid ? team : null
+    useEffect(() => {
+      ++visibleRosters
+      setSwitched(false)
+      loadTeam()
+      return () => { --visibleRosters }
+    }, [sid])
+    const data = team?.sid === sid && team.key === focusKey() ? team : null
     if (!sid) return h('p', { style: { ...quiet, margin: 0 } }, t('noChat'))
     if (!data) return null
     // No route until this chat's first turn: the switches still work, the roster waits for the route.
-    const route = data.route, ok = route ? !!route.eligible : true, roles = route?.eligible ? route.roles : {}
+    const route = data.route, ok = !route || route.pending || !!route.eligible, roles = route?.roles || {}
+    const block = data.advisorBlock
+    const profile = safeProfile(data.profile)
+    const command = profile && 'hermes -p ' + profile + ' plugins enable hermes-toolbox'
+    const canAdvise = usable(route, 'advise'), canDelegate = workers.some(role => usable(route, role))
+    const blocked = name => name === 'moa' ? !!block || !canAdvise : name === 'delegate' ? !canDelegate : !ok
     const who = role => {
       const r = roles[role]
-      if (!r) return '—'
+      if (!r) return t('noPick')
+      if (r.paused) return t('pausedPick')
+      if (r.provider && r.model) return r.provider + ' · ' + r.model
       if (r.model) return r.model
       const families = Array.isArray(r) ? r : r.families || []  // a 5.2 backend still running sends a plain list
       return route.resolved ? t('noModel') : families.map(f => f === 'main' ? t('main') : f).join(' / ')
@@ -175,29 +266,39 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, value, note && h('span', { style: { ...quiet, marginInlineStart: 8 } }, note)))
     const toggle = (name, label, help) => h('div', { style: stack(2) },
       h('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, ...heading } }, label,
-        h(Switch, { size: 'xs', checked: !!data[name], disabled: !ok, 'aria-label': label, onCheckedChange: v => flip(name, v) })),
+        h(Switch, { size: 'xs', checked: !!data[name], disabled: blocked(name) && !data[name], 'aria-label': label, onCheckedChange: v => flip(name, v) })),
       explain && h('span', { style: quiet }, help),
       explain && data.defaults && h('label', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, ...quiet } }, t('byDefault'),
-        h(Switch, { size: 'xs', checked: !!data.defaults[name], 'aria-label': `${label}: ${t('byDefault')}`, onCheckedChange: v => flip(name, v, 'profile') })))
+        h(Switch, { size: 'xs', checked: !!data.defaults[name], disabled: blocked(name) && !data.defaults[name], 'aria-label': `${label}: ${t('byDefault')}`, onCheckedChange: v => flip(name, v, 'profile') })))
     const last = data.activity?.at(-1), backend = data.backend
     const switchBackend = async () => {
+      if (data.key !== focusKey()) return
       const r = await call('delegation', { backend: 'subscription_team' }).catch(() => null)
-      if (!r || r.error) update({ teamError: true }); else setSwitched(true)
+      if (data.key !== focusKey() || sid !== host.state.focusedSessionId.get()) return
+      if (!r?.available || r.error) update({ teamError: true }); else setSwitched(true)
     }
     const when = row => row.routed ? t('routed') : `${(row.ms / 1000).toFixed(1)} ${t('sec')}`
     return h('div', { style: stack(12) },
       h('div', { style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 } },
         h('strong', { style: { fontSize: 14, fontWeight: 600 } }, t('team')), route?.model && h('span', { style: { ...quiet, overflowWrap: 'anywhere', textAlign: 'end' } }, route.model)),
       explain && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('teamHelp')),
-      !ok && route && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('notEligible')),
-      !route && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('noRoute')),
-      route?.eligible && !route.resolved && route.reason && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, fill(t('noList'), { reason: route.reason })),
-      ok && h('div', { style: stack(4) }, toggle('moa', t('moa'), t('moaHelp')),
-        route?.eligible && h('div', { role: 'list' }, line('advise', data.moa, who('advise')))),
-      ok && h('div', { style: stack(4) }, toggle('delegate', t('delegate'), t('delegateHelp')),
-        route?.eligible && h('div', { role: 'list' }, ['research', 'implement', 'analyze'].map(r => line(r, data.delegate, who(r))),
-          line('review', data.delegate, who('review'), roles.review?.model === route.model ? t('main') : '')),
-        data.delegate && backend && !backend.ours && (switched
+      !automatic(route) && route && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('notEligible')),
+      (!route || route.pending) && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, t('noRoute')),
+      route?.eligible && !route.resolved && route.reason && h('div', { style: stack(4) },
+        h('span', { role: 'status', style: quiet }, fill(t('noList'), { reason: route.reason })),
+        !block && h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => loadTeam(true), style: { justifySelf: 'start' } }, t('recheck'))),
+      (ok || roles.advise?.paused) && h('div', { style: stack(4) }, toggle('moa', t('moa'), t('moaHelp')),
+        block && canAdvise && h('div', { style: { ...stack(6), ...quiet }, role: 'status' },
+          h('span', null, t('blocked_' + block)),
+          block !== 'check' && command && h('span', null, t('grantHelp')),
+          block !== 'check' && command && h('code', { style: { ...field, fontFamily: 'monospace', userSelect: 'text', overflowWrap: 'anywhere' } }, command),
+          h(Button, { type: 'button', size: 'sm', variant: 'outline', onClick: () => loadTeam(true), style: { justifySelf: 'start' } }, t('recheck')),
+          checkFailed && h('span', { role: 'alert' }, t('checkFailed'))),
+        roles.advise && h('div', { role: 'list' }, line('advise', data.moa && !blocked('moa'), who('advise')))),
+      (ok || workers.some(r => roles[r]?.paused)) && h('div', { style: stack(4) }, toggle('delegate', t('delegate'), t('delegateHelp')),
+        route && h('div', { role: 'list' }, workers.map(r => line(r, data.delegate && usable(route, r), who(r),
+          r === 'review' && !roles.review?.provider && roles.review?.model === route.model ? t('main') : ''))),
+        canDelegate && data.delegate && backend && !backend.ours && (switched
           ? h('p', { role: 'status', style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('backendSet'))
           : h('div', { style: stack(8) },
             h('p', { role: 'status', style: { ...quiet, margin: 0, maxWidth: '65ch' } }, fill(t('needBackend'), { name: backend.session })),
@@ -205,7 +306,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       ok && toggle('jev', t('jev'), t('jevHelp')),
       ok && explain && data.jevVia && h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
         h('span', { role: 'status', style: quiet }, t(data.jevVia === 'typesafe' ? 'jevTypesafe' : 'jevMagpie')),
-        h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => host.navigate(`/settings?tab=plugins&agent=${id}`) }, t('jevKey'))),
+        h(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => openSettings('plugins&agent=' + id, data.key) }, t('jevKey'))),
       last && h('p', { role: 'status', style: { ...quiet, margin: 0 } }, `${t('last')}: ${t('r_' + last.role)} ` +
         (last.ok ? (last.model ? last.model + ', ' : '') : `${t('failed')}${last.reason ? ' (' + last.reason + ')' : ''}, `) + when(last)),
       explain && data.defaults && h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('byDefaultHelp')),
@@ -216,10 +317,11 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
     const [open, setOpen] = useState(false)
     const sid = useValue(host.state.focusedSessionId)
     if (!sid) return null
-    const on = team?.sid === sid && (team.moa || team.delegate)
+    const on = team?.sid === sid && team.key === focusKey() && ((team.moa && !team.advisorBlock && usable(team.route, 'advise')) ||
+      (team.delegate && team.backend?.ours && workers.some(r => usable(team.route, r))))
     const label = t('title') + (on ? t('titleOn') : '')
     const settings = () => { setOpen(false); if (typeof sdk.pluginSettingsHref === 'function') host.navigate(sdk.pluginSettingsHref(id, 'settings')) }
-    return h(Popover, { open, onOpenChange: o => { setOpen(o); if (o) loadTeam() } },
+    return h(Popover, { open, onOpenChange: setOpen },
       h(PopoverTrigger, { asChild: true }, h(Button, { size: 'sm', variant: 'ghost', type: 'button', 'aria-label': label, title: label,
         style: { position: 'relative', width: 32, height: 32, padding: 0, borderRadius: 8, flexShrink: 0, background: open ? 'var(--ui-bg-secondary)' : undefined } },
         h('svg', { 'aria-hidden': true, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', style: { width: 18, height: 18 } },
@@ -231,6 +333,69 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   }
 
   // ---------------------------------------------------------------- settings page
+  function RoleModels({ t }) {
+    const sid = useValue(host.state.focusedSessionId)
+    const owner = useValue(host.state.focusedSessionOwner)
+    const key = ownerKey(owner)
+    const [data, setData] = useState(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const latest = useRef(0)
+    async function read(params = {}) {
+      if (key !== focusKey() || (params.role && data?.key !== key)) return
+      const request = ++latest.current
+      setBusy(true)
+      setError('')
+      try {
+        const r = await call('roles', params.role ? { ...params, expectedProfile: data.profile } : params)
+        if (request !== latest.current || key !== focusKey()) return
+        if (r?.error === 'changed') {
+          setError('stalePick')
+          setData(null)
+          await loadTeam()
+          return
+        }
+        if (!r?.available || !r.choices || r.error) throw new Error('unavailable')
+        setData({ ...r, key })
+        await loadTeam()
+      } catch { if (request === latest.current) setError(params.role ? 'saveFailed' : 'checkFailed') }
+      finally { if (request === latest.current) setBusy(false) }
+    }
+    useEffect(() => {
+      setData(null)
+      read()
+      return () => { ++latest.current }
+    }, [sid, key])
+    const open = role => openSettings('config:model&aux=toolbox_' + role, data.key)
+    const row = role => {
+      const name = t('r_' + role)
+      const choice = data.choices[role]
+      if (!choice) return null
+      const action = (label, fn, variant = 'outline') => h(Button, { size: 'sm', variant, type: 'button',
+        disabled: busy, 'aria-label': name + ' · ' + t(label), onClick: fn }, t(label))
+      const route = choice.revision && choice.provider + ' · ' + choice.model
+      return h('div', { key: role, role: 'listitem', style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center',
+        paddingBlock: 10, borderTop: '1px solid var(--ui-stroke-secondary)' } },
+        h('div', { style: { ...stack(2), flex: '1 1 170px', overflowWrap: 'anywhere' } },
+          h('span', { style: heading }, name),
+          h('span', { style: quiet }, choice.paused ? t('pausedPick') : choice.active ? t('activePick') + ' · ' + route : t('auto')),
+          route && !choice.active && h('span', { style: quiet }, t('pendingPick') + ' · ' + route)),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+          (choice.active || choice.paused) && action('resetPick', () => read({ role, revision: null }), 'ghost'),
+          action('pick', () => open(role)),
+          route && !choice.active && action('applyPick', () => read({ role, revision: choice.revision }))))
+    }
+    return h('section', { style: stack(8), 'aria-busy': busy },
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' } },
+        h('h3', { style: { fontSize: 15, margin: 0 } }, t('roleModels') + (owner?.profile ? ' · ' + owner.profile : '')),
+        h(Button, { size: 'sm', variant: 'ghost', type: 'button', disabled: busy, 'aria-label': t('refreshPicks'),
+          onClick: () => read() }, t('refreshPicks'))),
+      h('p', { style: { ...quiet, margin: 0 } }, t('roleHelp')),
+      h('p', { style: { ...quiet, margin: 0 } }, t('roleRisk')),
+      error && h('span', { role: 'alert', style: quiet }, t(error)),
+      data?.key === key && h('div', { role: 'list' }, ['advise', ...workers].map(row)))
+  }
+
   function Guidance({ t }) {
     const [{ cfg }] = useBox()
     const [last, setLast] = useState(null)
@@ -244,38 +409,66 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   }
   function Official({ t }) {
     const sid = useValue(host.state.focusedSessionId), busy = useValue(host.state.busy)
+    const owner = useValue(host.state.focusedSessionOwner), usage = useValue(host.state.focusedUsage)
+    const key = ownerKey(owner)
     const [info, setInfo] = useState(null), [live, setLive] = useState(null), [failed, setFailed] = useState(false)
-    useEffect(() => { let on = true
-      call('official').then(r => on && setInfo(r?.available ? r : null)).catch(() => {})
-      host.request('delegation.status', {}, 4000).then(r => on && setLive(r)).catch(() => {})
-      return () => { on = false } }, [sid, busy])
-    if (!info) return null
-    const preset = info.moa.presets.find(p => p.name === info.moa.default && p.enabled) || info.moa.presets.find(p => p.enabled)
+    const [retry, reload] = useState(0)
+    useEffect(() => {
+      let on = true
+      call('official').then(r => on && setInfo(r?.available ? r : false)).catch(() => on && setInfo(false))
+      request('delegation.status', {}, 4000).then(r => on && setLive(r)).catch(() => on && setLive(null))
+      return () => { on = false }
+    }, [sid, key, busy, retry])
+    if (info === null) return null
+    if (!info) return h('div', { style: stack(6) },
+      h('span', { role: 'alert', style: quiet }, t('officialError')),
+      h(Button, { size: 'sm', type: 'button', variant: 'outline', style: { justifySelf: 'start' }, onClick: () => reload(retry + 1) }, t('reloadOfficial')))
+    const preset = info.moa.presets.find(p => p.name === info.moa.default && p.enabled)
+    const canInsert = () => key === focusKey() && host.state.focusedSessionId.get() === sid && !host.state.busy.get()
     async function moaOnce() {
-      try { if (!/^\/moa\b/.test(await host.composer.getDraft(sid) || '')) await host.composer.insertText(sid, '/moa ', { mode: 'prefix' }) }
-      catch { setFailed(true) }
+      try {
+        const draft = await host.composer.getDraft(sid)
+        if (!canInsert() || /^\s*\/moa\b/i.test(draft || '')) return
+        const ok = await host.composer.insertText(sid, '/moa ', { mode: 'prefix' })
+        setFailed(ok === false)
+      } catch { setFailed(true) }
     }
     async function choose(name) {
+      if (key !== focusKey()) return
       const r = await call('delegation', { backend: name }).catch(() => null)
+      if (key !== focusKey()) return
       if (r?.moa) setInfo(r)
-      setFailed(!r || !!r.error)
+      setFailed(!r?.available || !!r.error)
     }
     const c = info.compression
+    const hit = usage?.cache_hit_pct, count = usage?.compressions
+    const actions = (...children) => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 } }, ...children)
+    const link = (k, target) => h(Button, { size: 'sm', variant: 'outline', type: 'button',
+      onClick: () => openSettings(target, key), style: { justifySelf: 'start' } }, t(k))
     const fact = (k, v) => h('div', { key: k, style: { display: 'grid', gridTemplateColumns: 'minmax(0,14em) minmax(0,1fr)', columnGap: 12, fontSize: 13, lineHeight: 1.7 } },
       h('span', { style: { color: 'var(--ui-text-secondary)' } }, t(k)), h('span', { style: { overflowWrap: 'anywhere' } }, v))
     return h('div', { style: stack(24) },
       h('div', { style: stack(8) }, h('span', { style: heading }, t('slashMoa')),
-        h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, preset ? fill(t('slashMoaLine'), { name: preset.name, agg: preset.aggregator || '—', n: preset.references.length }) + ' ' + t('slashMoaHelp') : t('slashMoaNone')),
-        preset && sid && h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy, onClick: moaOnce, style: { justifySelf: 'start' } }, t('moaOnce'))),
+        h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } },
+          preset && fill(t('slashMoaLine'), { name: preset.name, agg: preset.aggregator || '—', n: preset.references.length }) + ' · ',
+          t('slashMoaHelp')),
+        actions(sid && h(Button, { size: 'sm', variant: 'outline', type: 'button', disabled: busy, onClick: moaOnce }, t('moaOnce')),
+          link('configureMoa', 'config:model&page=moa'))),
       h('div', { style: stack(8) }, h('label', { htmlFor: 'toolbox-backend', style: heading }, t('backend')),
         h('select', { id: 'toolbox-backend', style: { ...field, justifySelf: 'start' }, value: info.delegation.backend, onChange: e => choose(e.target.value) },
           info.delegation.backends.map(b => h('option', { key: b.name, value: b.name, disabled: !b.available }, b.label || b.name))),
-        h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('backendHelp') + (live ? ' ' + fill(t('running'), { n: (live.active || []).length, max: live.max_concurrent_children ?? '—' }) : ''))),
+        h('p', { style: { ...quiet, margin: 0, maxWidth: '65ch' } }, t('backendHelp') + (live ? ' ' + fill(t('running'), { n: (live.active || []).length, max: live.max_concurrent_children ?? '—' }) : '')),
+        link('configureDelegation', 'config:model&page=delegation')),
       h('div', { style: stack(4) }, h('span', { style: heading }, t('cache')),
         c.engine === 'hermes-toolbox' && h('p', { role: 'alert', style: { ...quiet, margin: 0 } }, t('staleEngine')),
-        fact('prepare', c.enabled && c.prepareAhead ? t('on') : t('offWord')),
-        fact('compModel', c.model || t('compAuto')),
-        fact('ttl', info.cache.ttl)),
+        fact('hitRate', Number.isFinite(hit) && hit >= 0 && hit <= 100 ? hit + '%' : t('unreported')),
+        fact('compCount', Number.isInteger(count) && count >= 0 ? String(count) : t('unreported')),
+        fact('engine', c.engine),
+        fact('compEnabled', c.enabled ? t('on') : t('offWord')),
+        fact('prepare', c.prepareAhead ? t('on') : t('offWord')),
+        fact('compModel', c.model || (c.provider && c.provider !== 'auto' ? c.provider + ' · ' : '') + t('compAuto')),
+        fact('ttl', info.cache.ttl === 'off' ? t('offWord') : info.cache.ttl),
+        actions(link('configureContext', 'config:memory&page=context'), link('configureComp', 'config:model&aux=compression'))),
       failed && h('p', { role: 'alert', style: { ...quiet, margin: 0 } }, t('saveFailed')))
   }
   function Reading() {
@@ -295,6 +488,7 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
       h('select', { style: field, value, onChange: e => onChange(e.target.value) }, options.map(([v, text]) => h('option', { key: v, value: v }, text))))
     return h('div', { style: stack(24) }, h(Reading),
       h('section', null, h(Roster, { t, explain: true })),
+      h(RoleModels, { t }),
       section(t('neo'), cfg.officialNeo ? t('neoOfficial') : null,
         !cfg.officialNeo && h(ToggleRow, { wide: true, label: t('neo'), description: t('neoHelp'), checked: cfg.neo, onChange: v => save('neo', v) }),
         !cfg.officialNeo && cfg.neo && h(ToggleRow, { wide: true, label: t('ai'), description: t('aiHelp'), checked: cfg.ai, onChange: v => save('ai', v) })),
@@ -349,6 +543,15 @@ export default { id, name: 'Hermes Toolbox', version, register(ctx) {
   ctx.register({ id: 'reading', area: COMPOSER_AREAS.underside, render: Reading })
   ctx.register({ id: 'next', area: COMPOSER_AREAS.underside, render: Suggestion })
   const off = [host.state.gateway.listen(() => { load(); loadTeam() }), host.state.focusedSessionId.listen(() => { update({ proposal: null }); loadTeam() }), host.state.busy.listen(turn)]
+  let activeOwner = focusKey()
+  off.push(host.state.focusedSessionOwner.listen(() => {
+    if (focusKey() === activeOwner) return
+    activeOwner = focusKey()
+    ++epoch
+    update({ proposal: null, cfg: null, team: null, teamError: false, checkFailed: false, error: false })
+    load()
+    loadTeam()
+  }))
   const saved = ctx.onEvent?.(`plugin.${id}.settings.changed`, () => loadTeam())
   if (typeof saved === 'function') off.push(saved)
   ctx.onDispose(() => { disposed = true; clearTimeout(timer); off.forEach(f => f()); listeners.clear() })

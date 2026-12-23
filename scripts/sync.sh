@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hermes Toolbox sync: test the committed HEAD, push it to GitHub, publish a
 # release when VERSION has no tag yet, and install the committed files into
-# every local profile listed below plus the Mac mini (Friday).
+# unmanaged development copies only. Market and Git installs own their pins.
 # Runs from .git/hooks/post-commit in the background; log: ~/.hermes/logs/toolbox-sync.log
 # Manual: scripts/sync.sh [--no-push] [--no-mac]
 # Restarts stay manual: local hermes-restart --gateway; the Mac gateway only after asking.
@@ -13,7 +13,7 @@ BRANCH=feature/toolbox-4.0
 LOCAL_HOMES=("$HOME/.hermes" "$HOME/.hermes/profiles/athena" "$HOME/.hermes/profiles/themis" "$HOME/.hermes/profiles/hestia" "$HOME/.hermes/profiles/terra")
 MAC_HOST=mac
 MAC_HOMES=('~/.hermes')
-FILES=(__init__.py team.py jev_gate.py plugin.yaml README.md desktop/plugin.js)
+FILES=(__init__.py team.py role_models.py jev_gate.py plugin.yaml README.md desktop/plugin.js)
 
 push=1 mac=1
 for a in "$@"; do
@@ -88,6 +88,10 @@ backup="$HOME/.hermes/backups/hermes-toolbox-$stamp"
 for h in "${LOCAL_HOMES[@]}"; do
   d="$h/plugins/hermes-toolbox"
   [ -d "$d" ] || { log "skip $h (no toolbox installed)"; continue; }
+  if [ -L "$d" ] || [ -e "$d/.git" ] || [ -e "$d/.hermes-catalog.json" ] || [ -e "$d/.install-metadata.json" ]; then
+    log "skip $h (managed install or link)"
+    continue
+  fi
   mkdir -p "$backup"; cp -a "$d" "$backup/$(basename "$h")"
   rm -rf "$d/__pycache__"
   for f in "${FILES[@]}"; do mkdir -p "$(dirname "$d/$f")"; cp "$W/$f" "$d/$f"; cmp -s "$W/$f" "$d/$f"; done
@@ -98,6 +102,10 @@ if [ $mac = 1 ]; then
   if ssh -o BatchMode=yes -o ConnectTimeout=5 "$MAC_HOST" true 2>/dev/null; then
     (cd "$W" && shasum -a 256 "${FILES[@]}") > "$W/files.sha"
     for h in "${MAC_HOMES[@]}"; do
+      if ! ssh -o BatchMode=yes "$MAC_HOST" "d=$h/plugins/hermes-toolbox; test -d \$d && test ! -L \$d && test ! -e \$d/.git && test ! -e \$d/.hermes-catalog.json && test ! -e \$d/.install-metadata.json"; then
+        log "skip mac:$h (unavailable, managed install or link)"
+        continue
+      fi
       ssh -o BatchMode=yes "$MAC_HOST" "d=$h/plugins/hermes-toolbox; test -d \$d && mkdir -p ~/.hermes/backups/hermes-toolbox-$stamp && cp -a \$d ~/.hermes/backups/hermes-toolbox-$stamp/\$(basename $h) && rm -rf \$d/__pycache__"
       (cd "$W" && tar -c "${FILES[@]}" files.sha) | ssh -o BatchMode=yes "$MAC_HOST" "cd $h/plugins/hermes-toolbox && tar -x && shasum -a 256 -c files.sha >/dev/null && rm files.sha"
       log "installed mac:$h"
